@@ -53,6 +53,22 @@ impl Client {
         &self,
         image: &Path,
         output: &Path,
+        progress: impl FnMut(&str) -> Result<()>,
+        cancel: &CancellationScope,
+    ) -> Result<CaddyTrace> {
+        self.trace_caddy_diagnostic(image, output, false, progress, cancel)
+    }
+
+    /// Optionally record structure observations for comparison with the native model.
+    ///
+    /// # Errors
+    /// The same input, isolation, memory and transfer checks as `trace_caddy`
+    /// apply. Missing or mismatched operator rows also fail the capture.
+    pub fn trace_caddy_diagnostic(
+        &self,
+        image: &Path,
+        output: &Path,
+        operators: bool,
         mut progress: impl FnMut(&str) -> Result<()>,
         cancel: &CancellationScope,
     ) -> Result<CaddyTrace> {
@@ -76,7 +92,7 @@ impl Client {
         let config = self.configuration()?;
         config.validate(settings.variant)?;
         let machine = Machine::discover(&config, cancel)?;
-        let mut capture = TraceSet::default();
+        let mut capture = TraceSet::new(operators);
         let mut session = Session::start(self, &machine, &config, settings, cancel)?;
         let job = session.exchange(settings, &source, &mut progress, Some(&mut capture), cancel);
         session.stop()?;
@@ -142,6 +158,16 @@ mod tests {
                 )
                 .expect_err("unrecognized input accepted");
             assert!(issue.to_string().contains("synthetic tea caddy"));
+            let diagnostic = Client::at(&profile)?
+                .trace_caddy_diagnostic(
+                    &image,
+                    &output,
+                    true,
+                    |_| Err(eyre!("unexpected progress")),
+                    &cancel,
+                )
+                .expect_err("unrecognized diagnostic input accepted");
+            assert!(diagnostic.to_string().contains("synthetic tea caddy"));
             assert!(!output.exists() && !profile.exists());
             Ok(())
         })

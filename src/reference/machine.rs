@@ -198,6 +198,8 @@ impl Machine {
             "-u",
             "-c",
             concat!(
+                include_str!("../../reference/structure_operators.py"),
+                "\n",
                 include_str!("../../reference/caddy_trace.py"),
                 "\n",
                 include_str!("../../reference/resident.py")

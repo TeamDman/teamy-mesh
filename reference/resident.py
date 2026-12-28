@@ -104,6 +104,9 @@ def run():
         if len(data) != length:
             raise EOFError("Truncated input")
         tracing = job.get("trace_caddy", False)
+        operators = job.get("operators", False)
+        if not isinstance(operators, bool) or (operators and not tracing):
+            raise ValueError("Operator capture requires the cold caddy diagnostic")
         if tracing:
             if tracing is not True or models is not None:
                 raise ValueError("Only a cold caddy capture is supported")
@@ -121,7 +124,7 @@ def run():
                 raise ValueError("Variant mismatch on the resident worker")
             import torch
             import engine
-            capture = caddy_capture() if tracing else contextlib.nullcontext()
+            capture = caddy_capture(operators) if tracing else contextlib.nullcontext()
             with torch.inference_mode(), capture:
                 timings = {}
                 stats = engine.generate(models, source, output, args, timings)

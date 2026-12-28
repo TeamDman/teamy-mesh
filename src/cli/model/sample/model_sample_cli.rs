@@ -27,6 +27,10 @@ pub struct ModelSampleArgs {
     /// Explicitly run the Turbo transformer on GPU 0. Requires the guarded CUDA environment.
     #[facet(args::named, default)]
     pub cuda: bool,
+    /// Compare synthetic operator samples against a verified model trace folder.
+    /// Requires a fresh, complete Turbo structure CUDA pass with seed 42.
+    #[facet(args::named)]
+    pub operators: Option<String>,
     /// Native encoder .f32 file. Use 512 for structure and shape512, 1024 otherwise.
     #[facet(args::named)]
     pub conditioning: String,
@@ -64,6 +68,7 @@ impl ModelSampleArgs {
         use crate::model::native::sample_cuda;
         use crate::sdk::Client;
         use crate::sdk::Progress;
+        use std::path::Path;
         tch::set_num_threads(1);
         let req = SampleRequest {
             stage: self.stage.unwrap_or(Stage::Structure),
@@ -82,10 +87,12 @@ impl ModelSampleArgs {
             return Ok(CliOutput::facet(sample_cuda(
                 &Client::local()?,
                 &req,
+                self.operators.as_deref().map(Path::new),
                 observe,
                 cancel,
             )?));
         }
+        eyre::ensure!(self.operators.is_none(), "--operators requires --cuda");
         require_cpu()?;
         let job = Sampling::prepare(&req, cancel)?;
         let observe = |p: &Progress| tracing::info!(phase=%p.phase,elapsed_ms=p.elapsed_ms,progress=%p.label(),"Native CPU");

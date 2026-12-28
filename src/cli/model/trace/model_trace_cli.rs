@@ -17,12 +17,16 @@ pub struct ModelTraceArgs {
     /// New directory under an existing local folder.
     #[facet(args::named)]
     pub output: String,
+    /// Additionally record sampled components from the synthetic structure model.
+    #[facet(args::named, default)]
+    pub operators: bool,
 }
 impl ModelTraceArgs {
     pub(crate) fn invoke(self, cancel: &CancellationScope) -> Result<CliOutput> {
-        let trace = Client::local()?.trace_caddy(
+        let trace = Client::local()?.trace_caddy_diagnostic(
             self.image.as_ref(),
             self.output.as_ref(),
+            self.operators,
             |phase| {
                 tracing::info!(phase, "Synthetic reference trace");
                 Ok(())

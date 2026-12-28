@@ -1,5 +1,12 @@
 mod grid_overlap;
 mod native_run;
+mod operator_matrix;
+#[cfg(feature = "native-encoder")]
+pub(crate) use operator_matrix::COUNT as OPERATOR_COUNT;
+#[cfg(feature = "native-encoder")]
+pub(crate) use operator_matrix::Operators;
+#[cfg(feature = "native-encoder")]
+pub(crate) use operator_matrix::SAMPLES as OPERATOR_SAMPLES;
 mod trace_comparison;
 mod trace_metrics;
 pub use grid_overlap::GridOverlap;

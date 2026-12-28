@@ -218,6 +218,7 @@ impl Session {
             settings,
             length: source.len(),
             trace_caddy: capture.is_some(),
+            operators: capture.as_ref().is_some_and(|set| set.operators),
         };
         let mut frame = facet_json::to_string(&header)?.into_bytes();
         frame.push(b'\n');

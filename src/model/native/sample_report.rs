@@ -1,3 +1,4 @@
+use super::OperatorReport;
 use super::SampleCheckpoint;
 use crate::model::Schedule;
 use crate::model::WeightReport;
@@ -20,4 +21,6 @@ pub struct SampleReport {
     pub progress: Progress,
     #[facet(default)]
     pub gpu_stage: Option<GpuStageMemory>,
+    #[facet(default)]
+    pub operators: Option<OperatorReport>,
 }

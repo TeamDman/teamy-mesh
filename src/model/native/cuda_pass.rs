@@ -3,6 +3,8 @@ use super::SampleReport;
 use super::SampleRequest;
 use super::Sampling;
 use super::cuda_mailbox::CudaMailbox;
+use super::operator_probe::OperatorProbe;
+use crate::model::Stage;
 use crate::reference::GpuLease;
 use crate::sdk::Backend;
 use crate::sdk::Client;
@@ -15,6 +17,7 @@ use eyre::Result;
 use eyre::ensure;
 use std::cell::RefCell;
 use std::env;
+use std::path::Path;
 use std::sync::Arc;
 use tch::Device;
 use teamy_cancellation::CancellationScope;
@@ -44,11 +47,22 @@ fn accelerator_with_limit(operation: i32, ceiling_mib: u32) -> Result<[u64; 4]> 
     Ok(values.map(i64::unsigned_abs))
 }
 
-fn validate_request(request: &SampleRequest) -> Result<()> {
+fn validate_request(request: &SampleRequest, diagnostic: bool) -> Result<()> {
     ensure!(
         request.variant == Variant::Turbo,
         "CUDA flow qualification supports Turbo only"
     );
+    if diagnostic {
+        ensure!(
+            request.stage == Stage::Structure
+                && request.seed == 42
+                && request.until.is_none()
+                && request.resume.is_none()
+                && request.shape.is_none()
+                && request.occupancy.is_none(),
+            "Use a complete standalone Turbo structure pass at seed 42 for operator comparisons"
+        );
+    }
     // Precision is explicit in the request and every recovery record.
     // A worker-owned child must separately match its parent's f32 recipe.
     Ok(())
@@ -193,11 +207,23 @@ impl Drop for CudaPass {
 pub(crate) fn sample_cuda(
     client: &Client,
     request: &SampleRequest,
+    operators: Option<&Path>,
     observe: impl FnMut(&Progress),
     cancel: &CancellationScope,
 ) -> Result<SampleReport> {
     cancel.bail_if_cancelled()?;
-    validate_request(request)?;
+    validate_request(request, operators.is_some())?;
+    let probe = if let Some(root) = operators {
+        ensure!(
+            CudaMailbox::parent()?.is_none(),
+            "Operator comparisons require a standalone pass"
+        );
+        // Reject incomplete, altered or unrelated traces before acquiring the
+        // device. Recheck the actual bytes used for inference below.
+        Some(OperatorProbe::open(root, &request.conditioning, cancel)?)
+    } else {
+        None
+    };
     let (lease, mailbox) = CudaMailbox::attach(client, request)?;
     let owner = Arc::new(lease);
     let recovery = mailbox.as_ref().map(|parent| parent.recovery.clone());
@@ -215,6 +241,9 @@ pub(crate) fn sample_cuda(
                     job.recover(&folder, cancel)?.is_none(),
                     "Parent requested an already complete flow"
                 );
+            }
+            if let Some(observer) = &probe {
+                observer.check_input(&job.checkpoint.conditioning_sha256)?;
             }
             pass.before("native flow parameter read", cancel)?;
             let mut network = Flow::load_on(
@@ -242,6 +271,7 @@ pub(crate) fn sample_cuda(
                     CudaMailbox::checkpoint(root, &step)
                 },
                 Some(&mut pass),
+                probe,
                 cancel,
             )?
         };
@@ -254,7 +284,56 @@ pub(crate) fn sample_cuda(
 mod tests {
     use super::*;
     use crate::model::Precision;
-    use crate::model::Stage;
+
+    #[test]
+    fn observations_require_the_original_whole_structure_trajectory() -> Result<()> {
+        let control = SampleRequest {
+            stage: Stage::Structure,
+            variant: Variant::Turbo,
+            seed: 42,
+            precision: Precision::Bf16,
+            conditioning: "image.f32".into(),
+            occupancy: None,
+            shape: None,
+            output: "stage".into(),
+            until: None,
+            resume: None,
+        };
+        validate_request(&control, true)?;
+        for changed in [
+            SampleRequest {
+                stage: Stage::Shape512,
+                ..control.clone()
+            },
+            SampleRequest {
+                variant: Variant::Stock,
+                ..control.clone()
+            },
+            SampleRequest {
+                seed: 0,
+                ..control.clone()
+            },
+            SampleRequest {
+                until: Some(1),
+                ..control.clone()
+            },
+            SampleRequest {
+                resume: Some("step".into()),
+                ..control.clone()
+            },
+            SampleRequest {
+                shape: Some("shape".into()),
+                ..control.clone()
+            },
+            SampleRequest {
+                occupancy: Some("grid".into()),
+                ..control
+            },
+        ] {
+            assert!(validate_request(&changed, true).is_err());
+        }
+        Ok(())
+    }
 
     #[test]
     fn standalone_precision_selection_keeps_the_turbo_restriction() -> Result<()> {
@@ -270,13 +349,13 @@ mod tests {
             until: None,
             resume: None,
         };
-        validate_request(&request)?;
+        validate_request(&request, false)?;
         request.precision = Precision::F32;
-        validate_request(&request)?;
+        validate_request(&request, false)?;
         request.variant = Variant::Stock;
-        assert!(validate_request(&request).is_err());
+        assert!(validate_request(&request, false).is_err());
         request.precision = Precision::Bf16;
-        assert!(validate_request(&request).is_err());
+        assert!(validate_request(&request, false).is_err());
         Ok(())
     }
 }

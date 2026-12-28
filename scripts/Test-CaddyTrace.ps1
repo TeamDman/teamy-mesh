@@ -6,6 +6,7 @@ param(
     [Parameter(Mandatory,ParameterSetName='Generate')][ValidatePattern('^[a-zA-Z0-9][a-zA-Z0-9._-]*$')][string]$ReferenceMachine,
     [ValidatePattern('^[a-zA-Z0-9_-]+$')][string]$Run=[guid]::NewGuid().ToString('N'),
     [Parameter(Mandatory,ParameterSetName='Check')][switch]$CheckOnly,
+    [switch]$Operators,
     [string]$Executable,
     [string]$Fixture=(Join-Path $PSScriptRoot '../../teamy-docs/.scratch/trellis/caddy-input/input.png')
 )
@@ -39,7 +40,9 @@ if (!$CheckOnly) {
         $budget |ConvertTo-Json |Set-Content -LiteralPath "$root/admission.json"
         if (!$budget.eligible) {throw $budget.reason}
         & (Join-Path $PSScriptRoot 'Assert-MeshTestSpace.ps1')
-        $result=Invoke-MeshTraceTest model trace --image $Fixture --output $capture
+        $command=@('model','trace','--image',$Fixture,'--output',$capture)
+        if ($Operators) { $command+='--operators' }
+        $result=Invoke-MeshTraceTest @command
         if ($result.source_sha256 -ne $known.source) {throw 'Unexpected capture source'}
     } finally {
         $env:TEAMY_MESH_HOME=$oldHome
@@ -56,7 +59,14 @@ if ($report.image_id -cne 'f9bcc7bf7b9bf2e6bfadb650b39e89d2e4fb3845ae041bd203dad
     throw 'Trace recipe does not match the pinned synthetic workload'
 }
 $expected='conditioning-512','conditioning-1024','structure','occupancy-32','shape512','occupancy-64','shape1024','texture'
-if ($report.parts.Count -ne $expected.Count) {throw 'Expected all eight frames'}
+if ($Operators -and $report.parts.Count -ne 9) {throw 'Missing structure observations'}
+if ($report.parts.Count -eq 9) {
+    $expected+='structure-operators'
+    $matrix=$report.parts[8]
+    if (($matrix.shape -join 'x') -ne '90x1031' -or $matrix.dtype -cne 'torch.float32' -or
+        $matrix.size -ne 90*1031*4) { throw 'Unexpected structure observation layout' }
+}
+if ($report.parts.Count -ne $expected.Count) {throw 'Incorrect number of synthetic frames'}
 for($i=0;$i -lt $expected.Count;$i++){
     $part=$report.parts[$i]
     $name=$expected[$i]

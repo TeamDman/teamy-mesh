@@ -32,7 +32,7 @@ impl TracePart {
         Ok(())
     }
     /// Filename within a verified caddy capture. The private host writer
-    /// independently checks the name against a fixed eight-entry sequence.
+    /// independently checks the name against the requested fixed sequence.
     #[must_use]
     pub(super) fn filename(&self) -> String {
         let extension = if self.name.starts_with("occupancy-") {

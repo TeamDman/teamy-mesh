@@ -4,6 +4,8 @@ use super::Weights;
 use super::cuda_pass::CudaPass;
 use super::euler::update;
 use super::flow_block::FlowBlock;
+use super::operator_probe::OperatorProbe;
+use super::operator_probe::Recorder;
 use crate::model::Role;
 use crate::model::Stage;
 use crate::sdk::Client;
@@ -130,7 +132,7 @@ impl Flow {
         committed: impl FnMut(JobCheckpoint) -> Result<()>,
         cancel: &CancellationScope,
     ) -> Result<SampleReport> {
-        self.execute(job, observe, committed, None, cancel)
+        self.execute(job, observe, committed, None, None, cancel)
     }
 
     pub(super) fn move_to_cuda(
@@ -172,6 +174,7 @@ impl Flow {
         mut observe: impl FnMut(&Progress),
         mut committed: impl FnMut(JobCheckpoint) -> Result<()>,
         mut pass: Option<&mut CudaPass>,
+        operators: Option<OperatorProbe>,
         cancel: &CancellationScope,
     ) -> Result<SampleReport> {
         cancel.bail_if_cancelled()?;
@@ -197,6 +200,7 @@ impl Flow {
                         &job,
                         step.timestep,
                         context,
+                        Recorder::image(operators.as_ref(), number).only(branch == "image"),
                         |block| {
                             if let Some(gpu) = pass.as_deref_mut() {
                                 gpu.block(cancel)?;
@@ -257,6 +261,7 @@ impl Flow {
             complete: job.last == job.plan.steps.len(),
             schedule: job.plan,
             gpu_stage: None,
+            operators: operators.map(OperatorProbe::finish).transpose()?,
             weights: self.weights.report.clone(),
             resumed_after: after,
             checkpoint: job.checkpoint,
@@ -271,6 +276,7 @@ impl Flow {
         job: &Sampling,
         time: f32,
         image: &Tensor,
+        trace: Recorder<'_>,
         mut block_done: impl FnMut(u64) -> Result<()>,
         cancel: &CancellationScope,
     ) -> Result<Tensor> {
@@ -293,27 +299,37 @@ impl Flow {
         }
         // The RNG, Euler update and checkpoint remain on the CPU on both backends.
         let input = input.f_to_device(image.device())?;
+        let first = trace.first();
+        first.record("condition", image)?;
+        trace.record("tokens", &input)?;
         let mut x = w.linear(&input, "input_layer", true)?;
+        first.record("input", &x)?;
         let t = time_embedding(time, kind)?.f_to_device(image.device())?;
+        trace.record("frequency", &t)?;
         let hidden = w.linear(&t, "t_embedder.mlp.0", true)?.f_silu()?;
-        let encoded = w.linear(&hidden, "t_embedder.mlp.2", true)?.f_silu()?;
+        let clock = w.linear(&hidden, "t_embedder.mlp.2", true)?;
+        first.record("clock", &clock)?;
+        let encoded = clock.f_silu()?;
         let modulation = w.linear(&encoded, "adaLN_modulation.1", true)?;
+        first.record("modulation", &modulation)?;
         for index in 0..BLOCKS {
             let block = FlowBlock {
                 weights: w,
                 prefix: format!("blocks.{index}"),
                 rotation: &job.rotation,
+                trace: first.only(index == 0),
                 cancel,
             };
             x = block.forward(&x, &modulation, image)?;
+            first.block(index + 1, &x)?;
             block_done(index + 1)?;
         }
         cancel.bail_if_cancelled()?;
         let norm = x.f_layer_norm::<&Tensor>([WIDTH], None, None, 1e-5, false)?;
-        let h = w
-            .linear(&norm, "out_layer", true)?
-            .f_transpose(1, 2)?
-            .f_contiguous()?;
+        first.record("final-norm", &norm)?;
+        let predicted = w.linear(&norm, "out_layer", true)?;
+        trace.record("velocity", &predicted)?;
+        let h = predicted.f_transpose(1, 2)?.f_contiguous()?;
         let out = if channels == 8 {
             h.f_constant_pad_nd([0, 0, 0, 24])?
         } else {

@@ -1,5 +1,6 @@
 use super::Weights;
 use super::attention::attend;
+use super::operator_probe::Recorder;
 use super::projection::Projection;
 use super::spatial_rotation::SpatialRotation;
 use crate::model::Attention;
@@ -13,12 +14,20 @@ pub(super) struct FlowBlock<'a> {
     pub(super) prefix: String,
     pub(super) rotation: &'a SpatialRotation,
     pub(super) cancel: &'a CancellationScope,
+    pub(super) trace: Recorder<'a>,
 }
 
 const EPSILON: f64 = 1e-6;
 
-fn modulate(x: &Tensor, shift: &Tensor, scale: &Tensor) -> Result<Tensor> {
+fn modulate(
+    x: &Tensor,
+    shift: &Tensor,
+    scale: &Tensor,
+    trace: Recorder<'_>,
+    label: &str,
+) -> Result<Tensor> {
     let norm = x.f_layer_norm::<&Tensor>([x.size3()?.2], None, None, EPSILON, false)?;
+    trace.record(label, &norm)?;
     Ok(shift.f_addcmul(&norm, &scale.f_add_scalar(1.0)?)?)
 }
 
@@ -51,9 +60,15 @@ impl FlowBlock<'_> {
         else {
             eyre::bail!("Expected six affine parameters");
         };
-        let h = self.attention(&modulate(x, shift_msa, scale_msa)?, None)?;
+        let trace = self.trace;
+        let h = {
+            let input = modulate(x, shift_msa, scale_msa, trace, "norm-1")?;
+            trace.record("self-input", &input)?;
+            self.attention(&input, None)?
+        };
         let x = x.f_addcmul(&h, gate_msa)?;
         drop(h);
+        trace.record("self-residual", &x)?;
         let normalized = x.f_layer_norm(
             [channels],
             Some(&w.get(&format!("{prefix}.norm2.weight"))?.f_to_kind(kind)?),
@@ -61,11 +76,14 @@ impl FlowBlock<'_> {
             EPSILON,
             false,
         )?;
+        trace.record("norm-2", &normalized)?;
         let cross = self.attention(&normalized, Some(context))?;
         let x = x.f_add(&cross)?;
         drop(cross);
         drop(normalized);
-        let h = modulate(&x, shift_mlp, scale_mlp)?;
+        trace.record("cross-residual", &x)?;
+        let h = modulate(&x, shift_mlp, scale_mlp, trace, "norm-3")?;
+        trace.record("mlp-input", &h)?;
         self.cancel.bail_if_cancelled()?;
         let name = format!("{prefix}.mlp.mlp");
         // Limit expansion to 512 tokens at a time, including for sparse texture passes.
@@ -81,7 +99,9 @@ impl FlowBlock<'_> {
                 contract.apply(&up)
             })
             .collect::<Result<Vec<_>>>()?;
-        Ok(x.f_addcmul(&Tensor::f_cat(&parts, 1)?, gate_mlp)?)
+        let output = Tensor::f_cat(&parts, 1)?;
+        trace.record("mlp-output", &output)?;
+        Ok(x.f_addcmul(&output, gate_mlp)?)
     }
 
     fn attention(&self, x: &Tensor, context: Option<&Tensor>) -> Result<Tensor> {
@@ -109,31 +129,44 @@ impl FlowBlock<'_> {
             let q = linear(x, "to_q")?.f_reshape([batch, tokens, heads, dim])?;
             let kv =
                 linear(context, "to_kv")?.f_reshape([batch, context.size3()?.1, 2, heads, dim])?;
+            self.trace.record("cross-q-proj", &q)?;
+            self.trace.record("cross-kv", &kv)?;
             (q, kv.f_select(2, 0)?, kv.f_select(2, 1)?)
         } else {
             let qkv = linear(x, "to_qkv")?.f_reshape([batch, tokens, 3, heads, dim])?;
+            self.trace.record("self-qkv", &qkv)?;
             (
                 qkv.f_select(2, 0)?,
                 qkv.f_select(2, 1)?,
                 qkv.f_select(2, 2)?,
             )
         };
-        let normalize = |v: &Tensor, scale: &Tensor| -> Result<Tensor> {
+        let cross = context.is_some();
+        let normalize = |v: &Tensor, scale: &Tensor, label: &str| -> Result<Tensor> {
             self.cancel.bail_if_cancelled()?;
             // The pinned F.rms_norm leaves epsilon unspecified. This is
             // intentionally different from the LayerNorm epsilon above.
             let norm = v
                 .f_rms_norm::<&Tensor>([dim], None, None)?
                 .f_mul(&scale.f_to_kind(v.f_kind()?)?)?;
-            let out = if context.is_some() {
+            self.trace.record(label, &norm)?;
+            let out = if cross {
                 norm
             } else {
                 self.rotation.rotate(&norm)?
             };
             Ok(out.f_transpose(1, 2)?)
         };
-        let query = normalize(&raw_query, query_scale)?;
-        let key = normalize(&raw_key, key_scale)?;
+        let query = normalize(
+            &raw_query,
+            query_scale,
+            if cross { "cross-q" } else { "self-q" },
+        )?;
+        let key = normalize(
+            &raw_key,
+            key_scale,
+            if cross { "cross-k" } else { "self-k" },
+        )?;
         let value = raw_value.f_transpose(1, 2)?.f_contiguous()?;
         drop(raw_query);
         drop(raw_key);
@@ -141,7 +174,12 @@ impl FlowBlock<'_> {
         let attended = attend(Attention::Sdpa, &query, &key, &value, self.cancel)?
             .f_transpose(1, 2)?
             .f_reshape([batch, tokens, channels])?;
-        linear(&attended, "to_out")
+        self.trace
+            .record(if cross { "cross-heads" } else { "self-heads" }, &attended)?;
+        let result = linear(&attended, "to_out")?;
+        self.trace
+            .record(if cross { "cross-output" } else { "self-output" }, &result)?;
+        Ok(result)
     }
 }
 
@@ -201,6 +239,7 @@ mod tests {
                 weights: &weights,
                 prefix: "b".into(),
                 rotation: &rotation,
+                trace: Recorder::default(),
                 cancel: &scope,
             };
             let opts = (Kind::Float, Device::Cpu);

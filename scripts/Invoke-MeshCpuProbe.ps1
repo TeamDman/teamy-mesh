@@ -2,7 +2,7 @@
 # Offline, fixed synthetic probes only. The host never interprets Python.
 [CmdletBinding()]
 param(
-    [Parameter(Mandatory)][ValidateSet('condition','structure','flow','sparse','schedule','interpolation')][string]$Probe,
+    [Parameter(Mandatory)][ValidateSet('condition','structure','flow','sparse','schedule','interpolation','operators')][string]$Probe,
     [Parameter(Mandatory)][ValidatePattern('^[a-zA-Z0-9][a-zA-Z0-9._-]*$')][string]$ReferenceMachine,
     [Parameter(Mandatory)][string]$Root,
     [Parameter(Mandatory)][string]$Folder,
@@ -98,7 +98,7 @@ function Invoke-MeshCpuReference {
     $chainReader=Join-Path $PSScriptRoot 'Read-MeshFlowChain.ps1'
     $options=@()
     $throughStep=$Through
-    $timeout=if ($Probe -in 'schedule','interpolation') {150} else {2400}
+    $timeout=if ($Probe -in 'schedule','interpolation','operators') {150} else {2400}
     if ($Trajectory) {
         $chain=& $chainReader -Stage $Stage -Folder $Folder
         if (!$throughStep) { $throughStep=$chain.Total }
@@ -130,7 +130,12 @@ function Invoke-MeshCpuReference {
     if ($Stage -ne 'structure' -and ($Probe -ne 'flow' -or (!$Fixture -and !$CaddyRun))) {throw 'A sparse flow needs a fixture folder'}
     $sourceName = if ($Stage -ne 'structure') { 'sparse_flow' } else { $Probe }
     $program = Get-Content -Raw -LiteralPath (Join-Path $PSScriptRoot "../reference/$sourceName.py")
+    if ($Probe -eq 'operators') {
+        $helper=Get-Content -Raw -LiteralPath (Join-Path $PSScriptRoot '../reference/structure_operators.py')
+        $program=$helper+[char]10+$program
+    }
     $mapping = switch ($Probe) {
+        'operators' { @{} }
         'schedule' { @{} }
         'interpolation' { @{} }
         'condition' { @{ 'licensed-dino/model.safetensors'='/weights/dino.safetensors'; 'caddy-input/input.png'='/opt/input.png' } }
@@ -170,12 +175,13 @@ function Invoke-MeshCpuReference {
             }
         }
     }
-    $budget = if ($Probe -in @('flow','sparse')) { '12g' } elseif ($Probe -in 'schedule','interpolation') { '4g' } else { '8g' }
+    $processors = if ($Probe -eq 'operators') { '0.5' } else { '1' }
+    $budget = if ($Probe -eq 'operators') { '2g' } elseif ($Probe -in @('flow','sparse')) { '12g' } elseif ($Probe -in 'schedule','interpolation') { '4g' } else { '8g' }
     $arguments = @(
         'run', '--rm', '--pull=never', '--network=none', '--http-proxy=false',
         '--read-only', '--cap-drop=all', '--security-opt=no-new-privileges',
         '--user=10001:10001', '--ulimit=core=0', '--pids-limit=128',
-        "--timeout=$timeout", '--cpus=1', "--memory=$budget", "--memory-swap=$budget", "--name=$name",
+        "--timeout=$timeout", "--cpus=$processors", "--memory=$budget", "--memory-swap=$budget", "--name=$name",
         "--env=MESH_DECODERS=$Decoders", "--env=MESH_CADDY=$([int][bool]$CaddyRun)", "--env=MESH_FLOW=$Stage", "--env=MESH_TRACE=$([int][bool]$TraceOnly)", '--env=CUDA_VISIBLE_DEVICES=-1', '--env=OMP_NUM_THREADS=1', '--env=MKL_NUM_THREADS=1'
     ) + $options + @($mounts) + @('--entrypoint=python', $image, '-u', '-c', $program)
     $temporary = Join-Path $Folder ("." + [guid]::NewGuid().ToString("N") + ".partial")

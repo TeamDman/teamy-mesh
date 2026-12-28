@@ -7,6 +7,7 @@ param(
     [ValidatePattern('^[a-zA-Z0-9_-]+$')][string]$Run=[guid]::NewGuid().ToString('N'),
     [Parameter(Mandatory)][ValidateSet('f32','bf16')][string]$Precision,
     [ValidateSet('structure','shape512','shape1024','texture')][string[]]$Stages=@('structure','shape512'),
+    [switch]$Operators,
     [switch]$Resume,
     [switch]$CheckOnly
 )
@@ -15,7 +16,10 @@ Set-StrictMode -Version Latest
 $scratch=Join-Path (Split-Path $PSScriptRoot) '.scratch'
 $folder=Join-Path $scratch "trace-flow-$Run"
 $mesh=& (Join-Path $PSScriptRoot 'Get-MeshDebugBinary.ps1')
-$null=& (Join-Path $PSScriptRoot 'Test-CaddyTrace.ps1') -CheckOnly -Run $TraceRun -Executable $mesh
+if ($Operators -and ($Stages -notcontains 'structure' -or $Resume)) {
+    throw 'Operator comparison requires a fresh structure pass or -CheckOnly'
+}
+$null=& (Join-Path $PSScriptRoot 'Test-CaddyTrace.ps1') -CheckOnly -Run $TraceRun -Executable $mesh -Operators:$Operators
 $reference=(Resolve-Path -LiteralPath (Join-Path $scratch "caddy-trace-$TraceRun/capture")).Path
 $trace=Get-Content -LiteralPath "$reference/trace.json" -Raw|ConvertFrom-Json -Depth 64
 $plans=& $mesh --output-format json model schedule --variant turbo --seed 42|ConvertFrom-Json -Depth 64
@@ -57,6 +61,7 @@ foreach($selected in $Stages) {
     $conditioning=$trace.parts|Where-Object name -eq "conditioning-$side"
     $out=Join-Path $folder $stage
     $options=@('--stage',$stage,'--variant','turbo','--precision',$Precision,'--seed','42','--conditioning',"$reference/conditioning-$side.f32",'--output',$out,'--cuda')
+    if ($Operators -and $stage -eq 'structure') {$options+=@('--operators',$reference)}
     $maskHash=$null
     $shapeHash=$null
     if ($stage -ne 'structure') {
@@ -105,6 +110,24 @@ foreach($selected in $Stages) {
     }
     $saved=Get-Content -LiteralPath $record -Raw|ConvertFrom-Json -Depth 64
     $report=$saved.Receipt
+    if ($Operators -and $stage -eq 'structure') {
+        $ops=$report.operators
+        if ($ops.observations.Count -ne 90 -or $ops.reference_glb_sha256 -ne $trace.glb_sha256 -or
+            $ops.reference_operators_sha256 -ne $trace.parts[8].sha256) {throw 'Missing operator observations'}
+        for ($index=0;$index -lt 90;$index++) {
+            $row=$ops.observations[$index]
+            $number=if($index -lt 57){1}else{2+[Math]::Floor(($index-57)/3)}
+            if ($row.step -ne $number -or $row.reference_batch -notin 1,2 -or
+                $row.image_slot -lt 0 -or $row.image_slot -ge $row.reference_batch -or
+                $row.reference_dtype -notin 'f32','bf16','f16' -or $row.native_dtype -ne $Precision -or
+                $row.comparison.values -ne 1024 -or $row.comparison.equal_values -gt 1024 -or
+                ![double]::IsFinite($row.comparison.rmse)) {throw "Invalid observation $index"}
+        }
+        if ($ops.observations[0].comparison.name -ne 'condition' -or
+            $ops.observations[56].comparison.name -ne 'velocity' -or
+            $ops.observations[-1].comparison.name -ne 'velocity') { throw 'Incorrect observation order' }
+        Write-Host 'Verified 90 synthetic structure observations. Exclude this run from benchmarks.'
+    }
     $device=$report.gpu_stage
     & (Join-Path $PSScriptRoot 'Assert-MeshCudaReport.ps1') -Device $device -Admission $saved.Admission -RequireLimit
     $reading=& $mesh --output-format json model compare-trace --reference $reference --checkpoint (Join-Path $out $descriptor)

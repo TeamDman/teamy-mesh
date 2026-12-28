@@ -423,3 +423,28 @@ The six CUDA structure decoder controls used the same 1,024 MiB cap and original
 | Native bf16 | 4 | 4 |
 
 The larger change here came from the sampler precision and resulting sparse layout. Neither sampler matched the production reference exactly. Switching arithmetic remains an explicit, separate experiment. The worker still uses the qualified float32 path.
+
+### Structure operator observations
+
+Use a fresh capture ID and a dedicated PowerShell session. `$machine` must select the running, previously qualified rootless Podman connection. Run each command only after the appropriate activity, free space and admission checks. The fixture needs no model files or accelerator. The subsequent production trace uses the normal full reference budget. Each native comparison uses the original structure allocation limit.
+
+```powershell
+.\scripts\Test-OperatorFixture.ps1 -ReferenceMachine $machine -Run wire01
+.\scripts\Test-CaddyTrace.ps1 -ReferenceMachine $machine -Run ops01 -Operators
+.\scripts\Test-CaddyTrace.ps1 -Run ops01 -Operators -CheckOnly
+foreach ($p in 'bf16','f32') {
+    $params = @{TraceRun='ops01';Run="ops-$p-01";Precision=$p;Stages='structure';Operators=$true}
+    .\scripts\Test-TraceFlow.ps1 @params
+    .\scripts\Test-TraceFlow.ps1 @params -CheckOnly
+    $file = ".scratch/trace-flow-ops-$p-01/structure.json"
+    $rows = (Get-Content $file -Raw | ConvertFrom-Json -Depth 64).Receipt.operators.observations
+    $rows | Where-Object step -eq 1 | ForEach-Object comparison |
+        Format-Table name, equal_values, rmse, peak_absolute_error
+}
+```
+
+The reference sends one extra 371,160-byte packet after the normal eight tensors. Each of the 90 rows contains the protocol version, ordinal, operator name tag, element count, original dtype, batch size, image slot and 1,024 spaced float32 values. The sample at index `i` comes from logical offset `floor(i × (elements − 1) / 1023)`. The endpoints are included. Short vectors repeat entries. The first step includes the inputs, clock, first block projections and attention, all 30 block outputs, final normalization and output velocity. Steps 2 through 12 include the input tokens, frequency features and velocity. Only the conditioned branch is recorded. Rust checks the complete recipe, array layout, finite values, row order, batch positions and conditioning before using CUDA, then checks the conditioning again before moving weights.
+
+The isolated CPU fixture used 30 small, randomly initialized blocks with eight spatial tokens each. It recorded all 90 rows, selected the image in slot 1 of a two-item batch and slot 0 in a single-item batch, preserved every tested output exactly, and restored the original function after a deliberately incomplete capture. An earlier eight-part production trace continued to pass all four sampler and six grid checks. Requiring operator observations on that trace failed as expected.
+
+These probes synchronize host and device work. Exclude their timings from performance comparisons. Equality of observed components alone cannot establish equality of a hidden tensor or a generated asset.

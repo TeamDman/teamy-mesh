@@ -11,7 +11,7 @@ def validate_trace(data, args):
         raise ValueError("Trace requires the original synthetic tea caddy preset")
 
 
-def caddy_capture():
+def caddy_capture(operators=False):
     import contextlib
     import hashlib
     import torch
@@ -76,9 +76,10 @@ def caddy_capture():
     def capture():
         native.call, native.ksample = call, sample
         try:
-            yield
-            if next(stages, None) is not None:
-                raise ValueError("Incomplete caddy prediction")
+            with structure_operators(operators, emit):
+                yield
+                if next(stages, None) is not None:
+                    raise ValueError("Incomplete caddy prediction")
         finally:
             native.call, native.ksample = original_call, original_sample
 

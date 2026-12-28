@@ -1,3 +1,4 @@
+use super::operator_matrix;
 use super::trace_part::TracePart;
 use crate::file_io;
 use eyre::Result;
@@ -23,18 +24,37 @@ pub(super) struct TraceSet {
     packets: Vec<(TracePart, Vec<u8>)>,
     coarse: usize,
     fine: usize,
+    pub(super) operators: bool,
 }
 
 impl TraceSet {
+    pub(super) fn new(operators: bool) -> Self {
+        Self {
+            operators,
+            ..Self::default()
+        }
+    }
+    fn expected(&self, n: usize) -> Result<&'static str> {
+        if n == SEQUENCE.len() && self.operators {
+            return Ok("structure-operators");
+        }
+        SEQUENCE
+            .get(n)
+            .copied()
+            .ok_or_else(|| eyre!("Too many caddy trace frames"))
+    }
     pub(super) fn read(
         root: &Path,
         parts: Vec<TracePart>,
         cancel: &CancellationScope,
     ) -> Result<Self> {
-        ensure!(parts.len() == SEQUENCE.len(), "Incomplete capture");
-        let mut result = Self::default();
-        for (part, expected) in parts.into_iter().zip(SEQUENCE) {
-            ensure!(part.name == expected, "Unexpected trace entry");
+        ensure!(matches!(parts.len(), 8 | 9), "Incomplete capture");
+        let mut result = Self::new(parts.len() == 9);
+        for (index, part) in parts.into_iter().enumerate() {
+            ensure!(
+                part.name == result.expected(index)?,
+                "Unexpected trace entry"
+            );
             part.check_frame(Some(part.size))?;
             let data = file_io::read_limited(&root.join(part.filename()), part.size, cancel)?;
             result.push(part, data, cancel)?;
@@ -51,16 +71,21 @@ impl TraceSet {
         cancel: &CancellationScope,
     ) -> Result<()> {
         let n = self.packets.len();
-        let expected = SEQUENCE
-            .get(n)
-            .ok_or_else(|| eyre!("Too many caddy trace frames"))?;
-        ensure!(part.name == *expected, "Expected caddy trace {expected}");
+        let expected = self.expected(n)?;
+        ensure!(part.name == expected, "Expected caddy trace {expected}");
         part.check_frame(Some(bytes.len()))?;
         ensure!(
             file_io::digest(&bytes, cancel)? == part.sha256,
             "Caddy trace digest mismatch"
         );
-        if matches!(n, 3 | 5) {
+        if n == 8 {
+            ensure!(
+                part.dtype == "torch.float32"
+                    && part.shape == [operator_matrix::COUNT, operator_matrix::COLUMNS],
+                "Unexpected synthetic operator matrix"
+            );
+            operator_matrix::validate(&bytes, cancel)?;
+        } else if matches!(n, 3 | 5) {
             let side: usize = if n == 3 { 32 } else { 64 };
             ensure!(
                 part.shape == [side; 3]
@@ -119,7 +144,7 @@ impl TraceSet {
         Ok(())
     }
     pub fn complete(&self) -> bool {
-        self.packets.len() == SEQUENCE.len()
+        self.packets.len() == SEQUENCE.len() + usize::from(self.operators)
     }
 
     pub fn publish(self, root: &Path, cancel: &CancellationScope) -> Result<Vec<TracePart>> {

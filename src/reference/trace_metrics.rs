@@ -83,7 +83,7 @@ fn finite<'a>(bytes: &'a [u8], cancel: &CancellationScope) -> Result<&'a [[u8; 4
 }
 
 impl TraceMetrics {
-    pub(super) fn dense(
+    pub(crate) fn dense(
         name: &str,
         x: &[u8],
         y: &[u8],

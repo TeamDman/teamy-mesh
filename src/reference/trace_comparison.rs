@@ -110,7 +110,7 @@ pub(super) fn capture(reference: &Path, cancel: &CancellationScope) -> Result<(S
             && report.image_id == IMAGE
             && report.weights_manifest_sha256
                 == file_io::digest(include_bytes!("../../reference/weights.json"), cancel)?
-            && report.parts.len() == 8,
+            && matches!(report.parts.len(), 8 | 9),
         "Unexpected caddy trace recipe"
     );
     let glb = file_io::read_limited(&reference.join("model.glb"), 64 * 1024 * 1024, cancel)?;
