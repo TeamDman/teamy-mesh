@@ -18,7 +18,7 @@ pub enum ModelCommand {
     Encode(super::encode::ModelEncodeArgs),
     /// Set this profile's temporary pending GPU budget without loading a model.
     Reserve(super::reserve::ModelReserveArgs),
-    /// Run a resumable native flow on CPU, or use --cuda for an explicit Turbo f32 GPU pass.
+    /// Run a resumable native flow on CPU, or use --cuda for an explicit Turbo GPU pass.
     Sample(super::sample::ModelSampleArgs),
     /// Show the exact four Euler schedules without loading weights.
     Schedule(super::schedule::ModelScheduleArgs),

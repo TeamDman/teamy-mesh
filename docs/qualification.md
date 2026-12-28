@@ -383,4 +383,41 @@ $decoded = '.scratch/cpu-decoders-controlled01'
 & $mesh --output-format json model assemble --surface "$decoded/surface" --appearance "$decoded/texture" --triangles 20000 --texture 1024 --remesh 128 --output "$decoded/native.glb"
 ```
 
-The native cascade on the reference coarse mask and shape latent matched all 262,144 mask bytes at 64³. All 13,469 occupied cells matched.
+The native cascade on the reference coarse mask and shape latent matched all 262,144 mask bytes at 64³. All 13,469 occupied cells matched. The native surface pass produced 3,481,523 vertices and 6,974,226 triangles. The appearance pass produced one row per vertex using the same subdivision guide. The three one-thread CPU processes took 108.706, 487.243 and 449.05 seconds respectively.
+
+Using these arrays, the Rust exporter reduced 355,708 extracted triangles to 20,000 in 143 charts. Its output had one component, Euler characteristic two, two embedded 1024² maps and no review flags. SHA-256 was `eba0535968572cb145118be63e4f0b6cb935f9f7b995c68e6219964266077136`. Front, side and rear silhouettes compared with the archived Turbo Hybrid prediction had IoU 0.9969079, 0.9968263 and 0.9966161. Mean absolute RGB differences were 3.163993, 3.039532 and 2.666558 on a 0–255 scale. The leaf and circular badge remained distinct in the native preview. This experiment starts with the isolated model's latents. It isolates the downstream path and cannot establish end-to-end parity.
+
+### Precision and controlled sampler inputs
+
+To repeat the comparison, start with the same capture. Run the sampling commands in a private shell with the native executable available. Each step writes a float32 payload and a checked header. Add `-Resume` to an interrupted sampler or `-CheckOnly` to a completed sampler or grid run. The read-back path uses saved measurements and the standard executable. The high-resolution trace has 13,469 tokens and remains outside the 13,422-token GPU flow envelope.
+
+```powershell
+foreach ($p in 'f32','bf16') {
+    .\scripts\Test-TraceFlow.ps1 -TraceRun capture01 -Run "control-$p" -Precision $p
+}
+foreach ($p in 'f32','bf16') {
+    .\scripts\Test-TraceGrid.ps1 -TraceRun capture01 -Run "ref-$p" -Precision $p -Cuda
+    foreach ($s in 'f32','bf16') {
+        .\scripts\Test-TraceGrid.ps1 -TraceRun capture01 -Run "$s-$p" -FlowRun "control-$s" -Precision $p -Cuda
+    }
+}
+```
+
+The two structure samplers used the identical captured 512 conditioning. The two coarse-shape samplers also received the identical 3,280 occupied coordinates, so each received exactly the same noise layout. All four used Turbo, seed 42 and the original step count. The comparison covers the 32,768 active structure values and all 104,960 coarse-shape values. The GPU allocation limit remained 4,096 MiB, with TF32 disabled. Times include checkpoint verification, weight loading, process startup and output.
+
+| Sampling stage | Precision | Seconds | Peak reserved MiB | RMS difference | Maximum difference |
+| --- | --- | ---: | ---: | ---: | ---: |
+| Structure | f32 | 36.142 | 2,886 | 0.0352154 | 1.466940 |
+| Structure | bf16 | 18.277 | 2,750 | 0.0056556 | 0.167560 |
+| Coarse shape | f32 | 14.760 | 2,816 | 0.0140997 | 0.383328 |
+| Coarse shape | bf16 | 12.177 | 2,710 | 0.0075208 | 0.109974 |
+
+The six CUDA structure decoder controls used the same 1,024 MiB cap and original zero threshold. Peak reserved memory ranged from 290 to 580 MiB. All differences were missing reference cells. There were no extra occupied cells in these runs.
+
+| Structure latent | Different cells, f32 decoder | Different cells, bf16 decoder |
+| --- | ---: | ---: |
+| Isolated reference | 0 | 0 |
+| Native f32 | 11 | 12 |
+| Native bf16 | 4 | 4 |
+
+The larger change here came from the sampler precision and resulting sparse layout. Neither sampler matched the production reference exactly. Switching arithmetic remains an explicit, separate experiment. The worker still uses the qualified float32 path.

@@ -16,7 +16,7 @@ pub struct ModelStructureArgs {
     /// Deterministic non-image test vector. Mutually exclusive with --latent.
     #[facet(args::named, default)]
     pub fixture: bool,
-    /// Explicitly run guarded native CUDA convolutions (f32 only).
+    /// Explicitly run guarded native CUDA convolutions.
     #[facet(args::named, default)]
     pub cuda: bool,
     /// Occupancy side, either 32 (default) or 64.
@@ -51,12 +51,7 @@ impl ModelStructureArgs {
         use eyre::ensure;
         use std::path::Path;
         let precision = self.precision.unwrap_or_default();
-        if self.cuda {
-            ensure!(
-                precision == Precision::F32,
-                "CUDA structure decoding requires f32"
-            );
-        } else {
+        if !self.cuda {
             require_cpu()?;
         }
         tch::set_num_threads(1);
@@ -90,7 +85,7 @@ impl ModelStructureArgs {
         let observe = |p: &Progress| tracing::info!(phase=%p.phase,elapsed_ms=p.elapsed_ms,progress=%p.label(),"Native structure");
         let client = Client::local()?;
         let mut result = if self.cuda {
-            StructureDecoder::run_cuda_once(&client, &input, side, observe, cancel)?
+            StructureDecoder::run_cuda_precision(&client, &input, side, precision, observe, cancel)?
         } else {
             StructureDecoder::load(&client, observe, cancel)?
                 .decode(&input, side, precision, observe, cancel)?

@@ -21,10 +21,10 @@ pub struct ModelSampleArgs {
     /// Base seed. The texture pass advances it once.
     #[facet(args::named)]
     pub seed: Option<u32>,
-    /// f32 (default) or bf16 on CPU.
+    /// f32 (default) or bf16 projections. Euler arithmetic and saved latents stay f32.
     #[facet(args::named)]
     pub precision: Option<Precision>,
-    /// Explicitly run the Turbo f32 transformer on GPU 0. Requires the guarded CUDA environment.
+    /// Explicitly run the Turbo transformer on GPU 0. Requires the guarded CUDA environment.
     #[facet(args::named, default)]
     pub cuda: bool,
     /// Native encoder .f32 file. Use 512 for structure and shape512, 1024 otherwise.

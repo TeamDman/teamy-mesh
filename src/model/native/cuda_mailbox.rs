@@ -373,6 +373,14 @@ mod tests {
         };
         assert!(CudaMailbox::attach_job(&client, &changed, id.clone()).is_err());
         assert!(CudaMailbox::attach_job(&client, &req, JobId::new()).is_err());
+        // Even a matching request file cannot change a worker's precision.
+        let standalone = SampleRequest {
+            precision: Precision::Bf16,
+            ..req.clone()
+        };
+        replace(&endpoint(&root, req.stage, "request"), &standalone)?;
+        assert!(CudaMailbox::attach_job(&client, &standalone, id.clone()).is_err());
+        replace(&endpoint(&root, req.stage, "request"), &req)?;
         assert_decoder_control(&client, &root, &id)?;
         let (_lock, parent) = CudaMailbox::attach_job(&client, &req, id.clone())?;
         assert!(CudaMailbox::attach_job(&client, &req, id).is_err());

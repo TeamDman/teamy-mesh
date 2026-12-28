@@ -93,6 +93,23 @@ impl StructureDecoder {
         client: &Client,
         latent: &StructureLatent,
         side: u32,
+        observe: impl FnMut(&Progress),
+        cancel: &CancellationScope,
+    ) -> Result<StructureVolume> {
+        Self::run_cuda_precision(client, latent, side, Precision::F32, observe, cancel)
+    }
+
+    /// Evaluate a single guarded dense pass with explicit computation precision.
+    /// Both paths return float32 logits and apply the same strict sign test on CPU.
+    ///
+    /// # Errors
+    /// Requires a fresh admitted device, checked local weights, a supported side,
+    /// an idle profile and a live cancellation scope.
+    pub fn run_cuda_precision(
+        client: &Client,
+        latent: &StructureLatent,
+        side: u32,
+        precision: Precision,
         mut observe: impl FnMut(&Progress),
         cancel: &CancellationScope,
     ) -> Result<StructureVolume> {
@@ -112,7 +129,7 @@ impl StructureDecoder {
         decoder.weights.move_to_cuda(&mut pass, cancel)?;
         pass.before("structure decoder evaluation", cancel)?;
         let mut result =
-            decoder.decode_on(latent, side, Precision::F32, observe, Some(&pass), cancel)?;
+            decoder.decode_on(latent, side, precision, observe, Some(&pass), cancel)?;
         drop(decoder);
         result.report.gpu_stage = Some(pass.finish("DecodeStructure".to_owned(), cancel)?);
         Ok(result)

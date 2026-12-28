@@ -3,7 +3,6 @@ use super::SampleReport;
 use super::SampleRequest;
 use super::Sampling;
 use super::cuda_mailbox::CudaMailbox;
-use crate::model::Precision;
 use crate::reference::GpuLease;
 use crate::sdk::Backend;
 use crate::sdk::Client;
@@ -47,9 +46,11 @@ fn accelerator_with_limit(operation: i32, ceiling_mib: u32) -> Result<[u64; 4]> 
 
 fn validate_request(request: &SampleRequest) -> Result<()> {
     ensure!(
-        request.variant == Variant::Turbo && request.precision == Precision::F32,
-        "CUDA flow qualification supports Turbo f32 only"
+        request.variant == Variant::Turbo,
+        "CUDA flow qualification supports Turbo only"
     );
+    // Precision is explicit in the request and every recovery record.
+    // A worker-owned child must separately match its parent's f32 recipe.
     Ok(())
 }
 
@@ -247,4 +248,35 @@ pub(crate) fn sample_cuda(
         result.gpu_stage = Some(pass.finish(format!("{:?}", request.stage), cancel)?);
         Ok(result)
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::model::Precision;
+    use crate::model::Stage;
+
+    #[test]
+    fn standalone_precision_selection_keeps_the_turbo_restriction() -> Result<()> {
+        let mut request = SampleRequest {
+            stage: Stage::Structure,
+            variant: Variant::Turbo,
+            seed: 42,
+            precision: Precision::Bf16,
+            conditioning: "image.f32".into(),
+            occupancy: None,
+            shape: None,
+            output: "stage".into(),
+            until: None,
+            resume: None,
+        };
+        validate_request(&request)?;
+        request.precision = Precision::F32;
+        validate_request(&request)?;
+        request.variant = Variant::Stock;
+        assert!(validate_request(&request).is_err());
+        request.precision = Precision::Bf16;
+        assert!(validate_request(&request).is_err());
+        Ok(())
+    }
 }
