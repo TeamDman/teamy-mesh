@@ -1,8 +1,11 @@
 mod camera;
 mod renderer;
 mod shading;
+mod view_comparison;
 mod volume;
 pub use camera::Camera;
 pub use renderer::render;
 pub use shading::Shading;
+pub use view_comparison::ComparisonPreview;
+pub use view_comparison::ViewComparison;
 pub use volume::Volume;

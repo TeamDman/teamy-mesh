@@ -1,4 +1,5 @@
 pub mod admission;
+pub mod compare;
 pub mod config;
 mod studio_cli;
 pub use studio_cli::StudioArgs;

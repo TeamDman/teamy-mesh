@@ -12,6 +12,7 @@ pub enum Page {
     Jobs,
     Setup,
     Volume,
+    Compare,
 }
 impl Page {
     #[must_use]
@@ -24,6 +25,7 @@ impl Page {
             Self::Jobs => "Jobs",
             Self::Setup => "Setup",
             Self::Volume => "Volume",
+            Self::Compare => "Compare",
         }
     }
 }

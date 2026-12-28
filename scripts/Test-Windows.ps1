@@ -145,6 +145,89 @@ try {
     $revision = $opened.studio.tabs[$opened.studio.active]
     if ($revision.resource.glb -ceq $job.result.path -or $revision.resource.job -ne $job.id) { throw 'Expected a retained job resource' }
     Save-MeshFrame revision
+    # Run through both selectors and keep the chosen peer pinned to its bytes.
+    $matching = Invoke-Mesh studio compare --window $id --tab $opened.studio.tabs[1].id
+    $pair = Invoke-Mesh window snapshot --id $id
+    if (!$matching.studio.tabs[$matching.studio.active].comparison -or
+        $pair.comparison.silhouette_iou -ne 1 -or $pair.comparison.mean_rgb_error -ne 0 -or
+        $pair.comparison.different_pixels -ne 0) { throw 'Equal tab did not compare exactly' }
+    $null = Invoke-Mesh studio compare --window $id --clear
+    $null = Invoke-Mesh studio open --window $id --demo
+    $target = Invoke-Mesh studio compare --window $id --job $job.id --split 0
+    $selected = $target.studio.tabs[$target.studio.active]
+    if ($selected.page -ne 'compare' -or $selected.comparison.job -ne $job.id -or
+        $selected.comparison.split -ne 0 -or $selected.comparison.sha256 -ne $job.result.sha256) {
+        throw 'Failed to pin the job comparison'
+    }
+    $null = Invoke-Mesh studio compare --window $id --clear
+    $null = Invoke-Mesh studio navigate --window $id --page compare
+    Save-MeshFrame compare-empty
+    $candidate = (Resolve-Path (Join-Path $PSScriptRoot '../../teamy-docs/.scratch/trellis/turbo-hybrid-02/run-03/model.glb')).Path
+    $expected = '40028bd4f3ef9738a1698c41c6eed0f60c30c6211c98d59017de08685c3082b4'
+    if ($VolumeRun) {
+        $native = Join-Path (Split-Path $PSScriptRoot) ".scratch/native-worker-$VolumeRun"
+        $receipt = Join-Path $native 'job.json'
+        if (Test-Path -LiteralPath $receipt -PathType Leaf) {
+            $record = Get-Content -Raw -LiteralPath $receipt | ConvertFrom-Json -Depth 60
+            $knownOutputs = @(
+                'e29b801c486aef226eeaa5ed31b5bf37e27b15bbbdcc70efef88b0200111d6a7'
+                'e467aef2538d3fa61cb52ece069a28d287b5f80ef137c72a43d2b13221a09ea0'
+            )
+            if ($record.state -eq 'succeeded' -and $record.id -cmatch '^[0-9a-f]{32}$' -and
+                $record.result.sha256 -in $knownOutputs) {
+                $candidate = Join-Path $native "published/$($record.id)/model.glb"
+                $expected = $record.result.sha256
+            }
+        }
+    }
+    if ((Get-FileHash -LiteralPath $candidate).Hash -ne $expected) { throw 'Unknown comparison fixture' }
+    $null = Invoke-Mesh studio view --window $id --yaw 0 --pitch 14 --shading diffuse
+    $current = Invoke-Mesh studio compare --window $id --glb $candidate --split 53
+    $pair = Invoke-Mesh window snapshot --id $id
+    $stats = $pair.comparison
+    if ($current.studio.tabs[$current.studio.active].comparison.sha256 -ne $expected -or
+        $stats.shared_pixels -lt 1000 -or $stats.different_pixels -eq 0 -or
+        $stats.silhouette_iou -lt 0.97 -or $stats.mean_rgb_error -le 0) { throw 'Wrong comparison metrics' }
+    $stats | ConvertTo-Json | Set-Content -LiteralPath (Join-Path $root 'comparison.json') -Encoding utf8NoBOM
+    Save-MeshFrame compare
+    $still = Join-Path $root 'split.png'
+    $flat = Invoke-Mesh preview --glb $tab.resource.glb --compare $candidate --split 53 --yaw 0 --pitch 14 --shading diffuse --output $still
+    if ($flat.split -ne 53 -or ($stats | ConvertTo-Json -Compress) -ne ($flat.comparison | ConvertTo-Json -Compress)) {
+        throw 'CLI and live projection metrics differ'
+    }
+    $null = Invoke-Mesh studio compare --window $id --split 100
+    $moved = Invoke-Mesh window snapshot --id $id
+    if (($stats|ConvertTo-Json -Compress) -ne ($moved.comparison|ConvertTo-Json -Compress)) {
+        throw 'Divider changed measured geometry'
+    }
+    Test-MeshRejection studio compare --window $id --split 101
+    Test-MeshRejection studio compare --window $id --tab $revision.id --job $job.id
+    Test-MeshRejection studio compare --window $id --clear --split 50
+    Test-MeshRejection studio compare --window $id --glb $tab.resource.image
+    Test-MeshRejection preview --glb $tab.resource.glb --compare $candidate --output $still
+    $previous = Invoke-Mesh window snapshot --id $id
+    if ($previous.state.studio.revision -ne $moved.state.studio.revision -or
+        $previous.comparison.shared_pixels -ne $stats.shared_pixels) { throw 'Rejected comparison displaced the earlier view' }
+    $null = Invoke-Mesh studio compare --window $id --split 32
+    $null = Invoke-Mesh studio view --window $id --yaw 76 --pitch 21 --zoom 1.03 --shading normals
+    $null = Invoke-Mesh window resize --id $id --width 960 --height 640 --scale 1.25
+    Save-MeshFrame compare-side
+    $rotated = Invoke-Mesh window snapshot --id $id
+    if ($rotated.comparison.shared_pixels -eq $stats.shared_pixels -or
+        $rotated.state.studio.tabs[$rotated.state.studio.active].comparison.split -ne 32) { throw 'The linked camera did not update' }
+    $null = Invoke-Mesh studio view --window $id --yaw 0 --pitch 14 --zoom 1 --shading diffuse
+    $null = Invoke-Mesh studio compare --window $id --split 50
+    $null = Invoke-Mesh window resize --id $id --width 480 --height 360 --scale 2
+    Save-MeshFrame compare-compact
+    $null = Invoke-Mesh studio back --window $id
+    if ((Invoke-Mesh window snapshot --id $id).comparison) {throw 'Stale hidden comparison'}
+    $null = Invoke-Mesh studio forward --window $id
+    if ((Invoke-Mesh window snapshot --id $id).comparison.shared_pixels -ne $stats.shared_pixels) {throw 'Comparison lost in history'}
+    $null = Invoke-Mesh studio compare --window $id --clear
+    $single = Invoke-Mesh window snapshot --id $id
+    if ($single.comparison -or $single.inspection.triangles -ne 20000 -or
+        $single.state.studio.tabs[$single.state.studio.active].comparison) {throw 'Clear removed the wrong model'}
+    $null = Invoke-Mesh window resize --id $id --width 1280 --height 800 --scale 1
     $null = Invoke-Mesh studio navigate --window $id --page setup
     Test-MeshRejection studio config --window $id --reset
     $null = Invoke-Mesh worker stop

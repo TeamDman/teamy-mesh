@@ -22,6 +22,8 @@ pub enum StudioCommand {
     Forward(super::forward::StudioForwardArgs),
     /// Orbit, zoom, pan or change shading.
     View(super::view::StudioViewArgs),
+    /// Choose a second model, move the shared-camera divider or clear the comparison.
+    Compare(super::compare::StudioCompareArgs),
     /// Select a weight path or machine, validate the current variant or restore discovery.
     Config(super::config::StudioConfigArgs),
     /// Change generation settings on this tab.

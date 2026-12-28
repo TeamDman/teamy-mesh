@@ -1,3 +1,4 @@
+use crate::sdk::Client;
 use crate::sdk::JobId;
 use eyre::Result;
 use eyre::ensure;
@@ -14,6 +15,21 @@ pub struct Resource {
     pub volume: Option<PathBuf>,
 }
 impl Resource {
+    /// Local example already cached with the TRELLIS.2 reference fixtures.
+    ///
+    /// # Errors
+    /// Requires both the synthetic caddy source and its archived GLB.
+    pub fn example(client: &Client) -> Result<Self> {
+        let config = client.configuration()?;
+        let root = config
+            .weights
+            .parent()
+            .ok_or_else(|| eyre::eyre!("Cannot locate the local example"))?;
+        Self::paths(
+            Some(root.join("caddy-input/input.png")),
+            Some(root.join("turbo-hybrid-02/run-04/model.glb")),
+        )
+    }
     /// # Errors
     /// Requires an existing regular file. Canonical paths distinguish identical names under different roots.
     pub fn paths(image: Option<PathBuf>, glb: Option<PathBuf>) -> Result<Self> {

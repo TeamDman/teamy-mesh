@@ -16,6 +16,9 @@ pub struct StudioOpenArgs {
     /// Target and revision.
     #[facet(flatten, default)]
     pub target: TargetArgs,
+    /// Use the synthetic caddy example from the local reference cache.
+    #[facet(args::named, default)]
+    pub demo: bool,
     /// Transparent PNG source.
     #[facet(args::named)]
     pub image: Option<String>,
@@ -33,6 +36,16 @@ impl StudioOpenArgs {
     pub(crate) fn invoke(self, cancel: &CancellationScope) -> Result<CliOutput> {
         cancel.bail_if_cancelled()?;
         let client = Client::local()?;
+        if self.demo {
+            eyre::ensure!(
+                self.image.is_none()
+                    && self.glb.is_none()
+                    && self.volume.is_none()
+                    && !self.duplicate,
+                "Use --demo without file or duplicate options"
+            );
+            return self.target.invoke(&client, Action::Demo, cancel);
+        }
         self.target.invoke(
             &client,
             {

@@ -27,11 +27,11 @@ use crate::studio::Page;
 use crate::studio::Resource;
 use eframe::egui::Align;
 use eframe::egui::Align2;
+use eframe::egui::ComboBox;
 use eframe::egui::Layout;
 use eframe::egui::Pos2;
 use eframe::egui::Rect;
 use eframe::egui::RichText;
-use eframe::egui::ScrollArea;
 use eframe::egui::Stroke;
 use eframe::egui::Ui;
 use eframe::egui::UiBuilder;
@@ -82,7 +82,7 @@ fn draw_header(
             || target == Page::Viewport
                 && matches!(
                     page,
-                    Page::Topology | Page::Textures | Page::Input | Page::Volume
+                    Page::Topology | Page::Textures | Page::Input | Page::Volume | Page::Compare
                 );
         if button(&mut top, title, active).clicked() {
             cmds.push(Command::Edit(Action::Navigate(target)));
@@ -123,33 +123,65 @@ fn tabs_bar(ui: &mut Ui, tabs: Rect, frame: &Frame, cmds: &mut Vec<Command>) {
     {
         cmds.push(Command::Edit(Action::New));
     }
-    ScrollArea::horizontal()
-        .id_salt("resources")
-        .auto_shrink([false, false])
-        .show(&mut tabbar, |ui| {
-            ui.horizontal_centered(|ui| {
-                for (i, t) in s.tabs.iter().enumerate() {
-                    let name = t.resource.title();
-                    let title = if name.chars().count() > 28 {
-                        format!("{}…", name.chars().take(26).collect::<String>())
-                    } else {
-                        name.clone()
-                    };
-                    let id = t.id.clone();
-                    ui.push_id(&id, |ui| {
-                        if button(ui, &title, s.active == i)
-                            .on_hover_text(&name)
-                            .clicked()
-                        {
-                            cmds.push(Command::Edit(Action::Select(id.clone())));
-                        }
-                        if ui.small_button("×").on_hover_text("Close tab").clicked() {
-                            cmds.push(Command::Edit(Action::CloseTab(id.clone())));
-                        }
-                    });
+    // Keep the active tab and its close button fully accessible at any
+    // scale. The same select/close actions back the compact tab picker.
+    let mut available = tabbar.available_width();
+    let fits = s.tabs.iter().all(|t| {
+        let size = tabbar
+            .painter()
+            .layout_no_wrap(t.resource.title(), egui::FontId::proportional(13.), TEXT)
+            .size();
+        available -= size.x + 68.;
+        available >= 0.
+    });
+    if fits {
+        for (i, t) in s.tabs.iter().enumerate() {
+            let name = t.resource.title();
+            tabbar.push_id(&t.id, |ui| {
+                if button(ui, &name, s.active == i)
+                    .on_hover_text(&name)
+                    .clicked()
+                {
+                    cmds.push(Command::Edit(Action::Select(t.id.clone())));
+                }
+                if ui.small_button("×").on_hover_text("Close tab").clicked() {
+                    cmds.push(Command::Edit(Action::CloseTab(t.id.clone())));
                 }
             });
-        });
+        }
+    } else {
+        let title = format!(
+            "{} / {}    {}",
+            s.active + 1,
+            s.tabs.len(),
+            tab.resource.title()
+        );
+        ComboBox::from_id_salt("resource-picker")
+            .width((tabbar.available_width() - 44.).min(460.))
+            .truncate()
+            .selected_text(RichText::new(title).color(MINT))
+            .show_ui(&mut tabbar, |ui| {
+                for (i, item) in s.tabs.iter().enumerate() {
+                    let title = format!("{}   {}", i + 1, item.resource.title());
+                    if ui
+                        .selectable_label(s.active == i, title)
+                        .on_hover_text(&item.id)
+                        .clicked()
+                    {
+                        cmds.push(Command::Edit(Action::Select(item.id.clone())));
+                    }
+                }
+            })
+            .response
+            .on_hover_text(tab.resource.title());
+        if tabbar
+            .small_button("×")
+            .on_hover_text("Close active tab")
+            .clicked()
+        {
+            cmds.push(Command::Edit(Action::CloseTab(tab.id.clone())));
+        }
+    }
     ui.painter()
         .hline(tabs.x_range(), tabs.bottom() - 1., Stroke::new(1., LINE));
 }
@@ -215,6 +247,16 @@ fn status_bar(ui: &mut Ui, status: Rect, frame: &Frame, narrow: bool) {
             j.stage,
             elapsed(j.elapsed_ms)
         )
+    } else if page == Page::Compare {
+        if frame.peer.is_some() {
+            if narrow {
+                "Drag the divider or orbit both models".to_owned()
+            } else {
+                "Drag the divider to compare     Orbit, pan and zoom move both views     Export saves the left model".to_owned()
+            }
+        } else {
+            "Choose a GLB, tab or revision to compare".to_owned()
+        }
     } else if page == Page::Setup {
         "Choose a worker for generation".to_owned()
     } else if page == Page::Jobs {
@@ -297,7 +339,16 @@ fn work_area(
         }
         let resource = &frame.window.state.studio.current().resource;
         let volume = frame.window.state.volume().or(frame.window.volume.as_ref());
-        for target in [Page::Viewport, Page::Volume, Page::Topology, Page::Textures] {
+        for target in [
+            Page::Viewport,
+            Page::Volume,
+            Page::Topology,
+            Page::Textures,
+            Page::Compare,
+        ] {
+            if target == Page::Compare && resource.glb.is_none() && page != target {
+                continue;
+            }
             if target == Page::Volume
                 && volume.is_none()
                 && resource.volume.is_none()
@@ -307,7 +358,9 @@ fn work_area(
             }
             let active =
                 target == page || page == Page::Input && !narrow && target == Page::Viewport;
-            let name = if target == Page::Viewport
+            let name = if narrow && nav.width() < 520. && target == Page::Viewport {
+                "View"
+            } else if target == Page::Viewport
                 && volume.is_some()
                 && resource.job.is_some()
                 && resource.glb.is_none()

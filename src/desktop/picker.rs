@@ -1,5 +1,6 @@
 use crate::asset::ExportPart;
 use crate::studio::Action;
+use crate::studio::Compare;
 use crate::studio::ConfigChange;
 use crate::studio::ExportTarget;
 use crate::studio::Resource;
@@ -9,6 +10,7 @@ use rfd::FileDialog;
 pub(super) enum Picker {
     Image,
     Glb,
+    Compare,
     Folder,
     Weights,
     Dino,
@@ -31,6 +33,16 @@ impl Picker {
                     Action::Open(Resource {
                         glb: Some(path),
                         ..Resource::default()
+                    })
+                }),
+            Self::Compare => dialog
+                .set_title("Compare a second textured GLB")
+                .add_filter("3D model", &["glb"])
+                .pick_file()
+                .map(|path| {
+                    Action::Compare(Compare {
+                        glb: Some(path),
+                        ..Compare::default()
                     })
                 }),
             Self::Weights => dialog

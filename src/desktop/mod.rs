@@ -1,5 +1,6 @@
 //! Desktop and virtual front ends. The owner thread handles effects and the UI thread paints snapshots.
 mod command;
+mod comparison;
 mod controls;
 mod effect;
 mod frame;

@@ -23,6 +23,7 @@ Append `--window ID` to the following live commands. Each tab has its own resour
 | Intent | Command |
 | --- | --- |
 | New tab | `studio new` |
+| Open the local caddy example | `studio open --demo` |
 | Choose a file pair | `studio open --image source.png --glb result.glb` |
 | Inspect a binary grid | `studio open --volume occupancy-32.u8` |
 | See a native job’s latest grid | `studio job --id JOB`, then `studio navigate --page volume` |
@@ -37,7 +38,7 @@ Append `--window ID` to the following live commands. Each tab has its own resour
 | Update state | `studio refresh` |
 | Check GPU capacity on Setup | `studio admission` |
 
-Pages are `input`, `viewport`, `volume`, `topology`, `textures`, `jobs` and `setup`. The tab ID lives in `studio.tabs[studio.active].id`. The OS dialogs are file selectors. Passing their paths directly invokes the same operations.
+Pages are `input`, `viewport`, `volume`, `topology`, `textures`, `compare`, `jobs` and `setup`. The tab ID lives in `studio.tabs[studio.active].id`. The OS dialogs are file selectors. Passing their paths directly invokes the same operations.
 
 ## Inspect a work in progress
 
@@ -50,6 +51,23 @@ For an offline comparison, open `studio open --image source.png --glb result.glb
 `studio view --fit` resets the orbit, zoom and pan while keeping the current material view. `--yaw` and `--pitch` are degrees. Front, side and rear use yaw 0, 90 and 180 with pitch 14. Set `--zoom` and use `--pan-x` or `--pan-y` as fractions of the shorter viewport edge. `--shading` accepts `studio`, `diffuse`, `albedo`, `clay`, `normals` and `wireframe`. The direct `preview` command accepts the same view controls.
 
 `studio export --part model --output mesh.glb` exports the active asset. Choose `base-color` or `metallic-roughness` and a PNG path to export a map. Select a fresh destination for each export.
+
+## Compare two models
+
+Open a textured GLB or finished job, then choose **Compare**. **Choose B** selects a local GLB. **Tabs and jobs** lists other open models and retained revisions. The primary asset stays on the left. Both views share the tab’s camera and shading. Drag the divider to reveal more of either model, or double-click the handle to center it. **Clear** removes the second model. Export always uses the primary asset.
+
+| Action | Command |
+| --- | --- |
+| Choose a file, tab or job | `studio compare --glb other.glb`, `studio compare --tab TAB` or `studio compare --job JOB` |
+| Set the visible percentage of the primary model | `studio compare --split 35` |
+| Return to a saved comparison | `studio navigate --page compare` |
+| Remove the second asset | `studio compare --clear` |
+| Inspect the full rendered statistics | `window snapshot --id ID` |
+| Save a split PNG with statistics | `preview --glb first.glb --compare other.glb --split 35 --output split.png` |
+
+Add `--window ID` to live studio edits. A new comparison starts at 50%. A split of 0 or 100 shows one model. Each model is fitted independently before applying the shared view, so the image comparison describes appearance and projected shape. It does not measure absolute physical scale. The studio compares both complete 768 × 768 projections regardless of divider position or display scale. The CLI accepts explicit render sizes. Use the same camera, shading and size to reproduce a window's figures.
+
+In JSON, `comparison.silhouette_iou` divides shared foreground pixels by the union. Foreground uses nonzero alpha. `comparison.mean_rgb_error` is the average absolute per-channel difference on shared pixels on a 0–255 scale. Empty denominators return null. Closing the other tab leaves the selection intact. A new load rejects changes to the selected file’s digest. Reselect the updated asset to compare it.
 
 ## Generate a revision
 

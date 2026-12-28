@@ -37,6 +37,9 @@ impl Studio {
         let mut ids = HashSet::new();
         for tab in &self.tabs {
             ensure!(ids.insert(&tab.id), "Found duplicate tab id");
+            if let Some(peer) = &tab.comparison {
+                peer.validate()?;
+            }
             tab.camera.validate()?;
             tab.settings.validate()?;
         }

@@ -231,7 +231,10 @@ fn welcome(ui: &mut Ui, r: Rect, images: &Images, state: &Snapshot, commands: &m
     let mut row = area(
         ui,
         "open",
-        Rect::from_center_size(c + Vec2::new(0., offset + 48.), Vec2::new(206., 40.)),
+        Rect::from_center_size(
+            c + Vec2::new(0., offset + 48.),
+            Vec2::new(if images.input.is_none() { 286. } else { 206. }, 40.),
+        ),
         true,
     );
     if primary(
@@ -258,6 +261,14 @@ fn welcome(ui: &mut Ui, r: Rect, images: &Images, state: &Snapshot, commands: &m
     }
     if row.button("Open GLB").clicked() {
         commands.push(Command::Pick(Picker::Glb));
+    }
+    if images.input.is_none()
+        && row
+            .button("Example")
+            .on_hover_text("Open the synthetic tea caddy")
+            .clicked()
+    {
+        commands.push(Command::Edit(Action::Demo));
     }
 }
 fn readout(ui: &Ui, rect: Rect, frame: &Frame, camera: Camera) {
@@ -341,8 +352,12 @@ pub(super) fn draw(
 ) {
     backdrop(ui, rect);
     let mut view = camera;
-    let r = Rect::from_min_max(rect.min + Vec2::new(7., 43.), rect.max - Vec2::new(7., 32.));
     let tab = frame.window.state.studio.current();
+    let compare = tab.page == Page::Compare;
+    let r = Rect::from_min_max(
+        rect.min + Vec2::new(7., 43.),
+        rect.max - Vec2::new(7., if compare { 44. } else { 32. }),
+    );
     let job = tab
         .resource
         .job
@@ -350,9 +365,14 @@ pub(super) fn draw(
         .and_then(|id| frame.window.state.jobs.iter().find(|j| j.id == *id));
     if let Some(texture) = &images.model {
         view = toolbar(ui, rect, camera, tab.page == Page::Volume);
-        fit(texture, ui, r);
         let interaction = ui.interact(r, ui.id().with("mesh-orbit"), Sense::click_and_drag());
-        if interaction.hovered() || interaction.dragged() {
+        let handled = if compare {
+            super::comparison::paint(ui, r, frame, images, commands)
+        } else {
+            fit(texture, ui, r);
+            false
+        };
+        if !handled && (interaction.hovered() || interaction.dragged()) {
             let delta = interaction.drag_delta();
             if interaction.dragged_by(PointerButton::Secondary)
                 || interaction.dragged_by(PointerButton::Middle)
@@ -417,7 +437,11 @@ pub(super) fn draw(
         welcome(ui, rect.shrink(8.), images, &frame.window.state, commands);
     }
     if images.model.is_some() {
-        readout(ui, rect, frame, camera);
+        if compare {
+            super::comparison::controls(ui, rect, frame, commands);
+        } else {
+            readout(ui, rect, frame, camera);
+        }
     }
     if camera != view {
         commands.push(Command::Edit(Action::Camera(view)));

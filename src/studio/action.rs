@@ -1,3 +1,4 @@
+use super::Compare;
 use super::ConfigChange;
 use super::ExportTarget;
 use super::Page;
@@ -37,4 +38,6 @@ pub enum Action {
     Stop,
     Admission,
     Refresh,
+    Compare(Compare),
+    Demo,
 }

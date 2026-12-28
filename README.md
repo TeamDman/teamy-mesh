@@ -99,8 +99,11 @@ These commands use the standard executable and operate directly on local files. 
 $mesh = .\scripts\Get-MeshDebugBinary.ps1
 & $mesh inspect --glb .\model.glb
 & $mesh preview --glb .\model.glb --yaw 90 --pitch 18 --width 800 --height 800 --output .\side.png
+& $mesh --output-format json preview --glb .\model.glb --compare .\other.glb --split 50 --output .\comparison.png
 & $mesh model assemble --glb .\model.glb --triangles 20000 --texture 1024 --remesh 128 --output .\rebaked.glb
 ```
+
+Choose [Compare](docs/studio.md#compare-two-models) to inspect two revisions with one camera, a draggable divider, silhouette overlap and RGB error. The standalone preview returns the same measurements at the same size and camera.
 
 A zero-flag audit covers the implemented mesh checks. It cannot guarantee that arbitrary geometry is printable or free of self-intersections. Use `model assemble --preserve` to inspect raw surface connectivity without remeshing.
 

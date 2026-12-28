@@ -1,4 +1,7 @@
 mod action;
+mod comparison;
+pub use comparison::Compare;
+pub use comparison::Comparison;
 mod config_change;
 mod setup;
 pub use config_change::ConfigChange;

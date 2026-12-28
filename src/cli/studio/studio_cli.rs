@@ -22,6 +22,7 @@ impl StudioArgs {
             StudioCommand::Back(args) => args.invoke(cancel),
             StudioCommand::Forward(args) => args.invoke(cancel),
             StudioCommand::View(args) => args.invoke(cancel),
+            StudioCommand::Compare(args) => args.invoke(cancel),
             StudioCommand::Config(args) => args.invoke(cancel),
             StudioCommand::Settings(args) => args.invoke(cancel),
             StudioCommand::Image(args) => args.invoke(cancel),

@@ -55,6 +55,7 @@ pub(super) struct Owner {
     _lease: File,
     saved: Option<File>,
     asset: Option<Asset>,
+    peer: Option<Asset>,
     closing: bool,
 }
 fn texture(img: &RgbaImage) -> Arc<ColorImage> {
@@ -91,15 +92,7 @@ impl Owner {
             client.saved_studio()?
         };
         let resource = if options.demo {
-            let config = client.configuration()?;
-            let root = config
-                .weights
-                .parent()
-                .ok_or_else(|| eyre!("Cannot locate the local example"))?;
-            Resource::paths(
-                Some(root.join("caddy-input/input.png")),
-                Some(root.join("turbo-hybrid-02/run-04/model.glb")),
-            )?
+            Resource::example(&client)?
         } else {
             options.resource
         };
@@ -119,6 +112,7 @@ impl Owner {
             state: snapshot,
             inspection: None,
             volume: None,
+            comparison: None,
             error: None,
         };
         let frame = Frame {
@@ -126,6 +120,7 @@ impl Owner {
             window,
             input: None,
             model: None,
+            peer: None,
             maps: [None, None],
         };
         let mut this = Self {
@@ -135,6 +130,7 @@ impl Owner {
             _lease: lease,
             saved,
             asset: None,
+            peer: None,
             closing: false,
         };
         if let Err(error) = this.load(true, cancel) {
@@ -158,6 +154,9 @@ impl Owner {
         let tab = self.frame.window.state.studio.current();
         if replace_files {
             self.frame.model = None;
+            self.frame.peer = None;
+            self.frame.window.comparison = None;
+            self.peer = None;
             self.frame.maps = [None, None];
             self.frame.window.inspection = None;
             self.frame.window.volume = None;
@@ -203,10 +202,19 @@ impl Owner {
                     .maps()
                     .map(|img| Some(thumbnail(&DynamicImage::ImageRgb8(img.clone()), 768)));
                 self.asset = Some(asset);
+                if let Some(peer) = tab.displayed_comparison() {
+                    self.peer = Some(peer.open(&self.client, cancel)?);
+                }
             }
         }
         if let Some(asset) = &self.asset {
             let img = preview::render(asset, tab.camera, [768, 768], cancel)?;
+            if let Some(peer) = &self.peer {
+                let right = preview::render(peer, tab.camera, [768, 768], cancel)?;
+                self.frame.window.comparison =
+                    Some(preview::ViewComparison::measure(&img, &right, cancel)?);
+                self.frame.peer = Some(texture(&right));
+            }
             self.frame.model = Some(texture(&img));
         }
         Ok(())
@@ -232,16 +240,22 @@ impl Owner {
     fn present(&mut self, state: Snapshot, force: bool, cancel: &CancellationScope) -> Result<()> {
         let old = self.frame.window.state.studio.current();
         let current = state.studio.current();
+        let other_changed = match (old.displayed_comparison(), current.displayed_comparison()) {
+            (None, None) => false,
+            (Some(a), Some(b)) => a.sha256 != b.sha256 || a.path != b.path || a.job != b.job,
+            _ => true,
+        };
         let replace_files = force
+            || other_changed
             || old.resource != current.resource
             || (old.page == Page::Volume) != (current.page == Page::Volume)
             || self.frame.window.state.displayed_grid() != state.displayed_grid();
         let redraw = replace_files || old.camera != current.camera;
         let before = self.frame.clone();
         let previous = if replace_files {
-            self.asset.take()
+            (self.asset.take(), self.peer.take())
         } else {
-            None
+            (None, None)
         };
         self.frame.window.state = state;
         self.frame.window.error = None;
@@ -255,7 +269,7 @@ impl Owner {
         if result.is_err() {
             self.frame = before;
             if replace_files {
-                self.asset = previous;
+                (self.asset, self.peer) = previous;
             }
         }
         result
@@ -553,6 +567,7 @@ mod tests {
             state,
             inspection: None,
             volume: None,
+            comparison: None,
             error: None,
         };
         let frame = Frame {
@@ -560,6 +575,7 @@ mod tests {
             worker_busy: false,
             input: Some(texture(&RgbaImage::new(2, 2))),
             model: None,
+            peer: None,
             maps: [None, None],
         };
         let dir = Windows::new(&client).dir(&frame.window.id)?;
@@ -573,6 +589,7 @@ mod tests {
             _lease: lease,
             saved: Some(File::create_new(root.path().join("saved.lock"))?),
             asset: None,
+            peer: None,
             closing: false,
         };
         owner.persist()?;

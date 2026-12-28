@@ -208,6 +208,13 @@ pub(crate) fn apply(
     let duplicate = matches!(action, Action::Duplicate(_));
     match action {
         Action::New => studio.open(Resource::default(), true),
+        Action::Demo => {
+            let resource = Resource::example(client)?;
+            validate(&resource, cancel)?;
+            studio.open(resource, false);
+            studio.tab().navigate(Page::Viewport);
+        }
+        Action::Compare(request) => request.apply(studio, client, cancel)?,
         Action::Open(resource) | Action::Duplicate(resource) => {
             ensure!(resource.job.is_none(), "Open a revision by its job ID");
             let resource = Resource::files(resource.image, resource.glb, resource.volume)?;
@@ -232,6 +239,7 @@ pub(crate) fn apply(
                 studio.open(resource, false);
             } else {
                 studio.tab().resource = resource;
+                studio.tab().comparison = None;
                 studio.tab().camera = Camera::default();
             }
             studio.tab().navigate(Page::Viewport);

@@ -10,6 +10,7 @@ use std::sync::Arc;
 pub(super) struct Images {
     pub input: Option<TextureHandle>,
     pub model: Option<TextureHandle>,
+    pub peer: Option<TextureHandle>,
     pub maps: [Option<TextureHandle>; 2],
 }
 impl Images {
@@ -42,6 +43,12 @@ impl Images {
             &mut self.model,
             old.and_then(|o| o.model.as_ref()),
             current.model.as_ref(),
+        );
+        apply(
+            "comparison",
+            &mut self.peer,
+            old.and_then(|o| o.peer.as_ref()),
+            current.peer.as_ref(),
         );
         for i in 0..2 {
             apply(
