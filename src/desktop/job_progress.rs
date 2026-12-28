@@ -67,15 +67,21 @@ fn meter(ui: &Ui, space: Rect, name: &str, p: &Progress, bytes: bool) {
             format!("   ·   {}", Progress::item_speed(r))
         }
     });
+    let label_width = |s: &str| {
+        ui.painter()
+            .layout_no_wrap(s.to_owned(), egui::FontId::proportional(12.), TEXT)
+            .size()
+            .x
+    };
+    let count = format!("{}{of}", units(done));
+    let detailed = format!("{count}{speed}");
+    let value = if label_width(name) + 12. + label_width(&detailed) <= space.width() {
+        detailed
+    } else {
+        count
+    };
     label(ui, space.left_top(), Align2::LEFT_TOP, name, 12., MUTED);
-    label(
-        ui,
-        space.right_top(),
-        Align2::RIGHT_TOP,
-        format!("{}{of}{speed}", units(done)),
-        12.,
-        TEXT,
-    );
+    label(ui, space.right_top(), Align2::RIGHT_TOP, value, 12., TEXT);
     if let Some(n) = total.filter(|&n| n != 0) {
         let mut track = Rect::from_min_size(
             space.left_bottom() - Vec2::new(0., 5.),

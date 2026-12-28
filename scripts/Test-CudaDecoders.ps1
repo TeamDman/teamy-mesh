@@ -64,8 +64,7 @@ foreach ($stage in 'cascade','surface','texture') {
     if (!(Test-Path -LiteralPath $receipt)) {
         if ($CheckOnly -or (Test-Path -LiteralPath $destination)) {throw "Missing complete $stage receipt. Choose another run for an interrupted decoder."}
         if ((Get-CimInstance -ClassName Win32_OperatingSystem).FreePhysicalMemory -lt 14MB) {throw 'Need 14 GiB host RAM'}
-        $admission=& $mesh --output-format json model admission --variant turbo --exporter hybrid|ConvertFrom-Json
-        if ($LASTEXITCODE -or !$admission.eligible -or $admission.required_free_mib -lt 20294) {throw "GPU unavailable. $($admission.reason)"}
+        $admission=& (Join-Path $PSScriptRoot 'Assert-MeshCudaAdmission.ps1') -Executable $mesh -Stage "decode-$stage"
         $options=@('--target',$stage,'--occupancy',$mask[0],'--latent',$latent[0],'--precision','f32','--output',$destination,'--cuda')
         if ($stage -eq 'texture') {$options+=@('--guide',(Join-Path $folder 'surface/subdivisions.bin'))}
         Write-Host "Measuring $stage with $($admission.free_mib) MiB free"
@@ -79,7 +78,7 @@ foreach ($stage in 'cascade','surface','texture') {
     }
     $saved=Get-Content -LiteralPath $receipt -Raw|ConvertFrom-Json -Depth 40
     $record=Get-Content -LiteralPath (Join-Path $destination 'decode.json') -Raw|ConvertFrom-Json -Depth 32
-    & (Join-Path $PSScriptRoot 'Assert-MeshCudaReport.ps1') -Device $record.gpu_stage
+    & (Join-Path $PSScriptRoot 'Assert-MeshCudaReport.ps1') -Device $record.gpu_stage -Admission $saved.Admission
     if (($record|ConvertTo-Json -Depth 32 -Compress) -cne ($saved.Report|ConvertTo-Json -Depth 32 -Compress) -or
         $record.target -ne $stage -or $record.precision -ne 'f32' -or $record.latent_sha256 -ne $latent[1] -or
         $record.occupancy_sha256 -ne $mask[1] -or $record.gpu_stage.stage -ne "Decode$stage" -or

@@ -14,9 +14,9 @@ use crate::model::DecodeReport;
 use crate::model::DecodeTarget;
 use crate::sdk::Backend;
 use crate::sdk::Client;
-use crate::sdk::Exporter;
 use crate::sdk::GpuStageMemory;
 use crate::sdk::JobCheckpoint;
+use crate::sdk::NativeStage;
 use crate::sdk::Progress;
 use crate::sdk::read_record;
 use crate::sdk::replace;
@@ -229,7 +229,7 @@ fn memory(stage: CudaStage, data: Option<GpuStageMemory>) -> Result<GpuStageMemo
                 .is_some_and(|b| b.samples >= 6 && b.total_mib == 24_564)
             && data.stage == stage.label()
             && data.peak_reserved_bytes > 0
-            && data.peak_reserved_bytes <= 12_288 << 20
+            && data.allocator_ceiling_mib == Some(NativeStage::from(stage).ceiling_mib())
             && data.incremental_reserved_bytes == data.peak_reserved_bytes,
         "Inconsistent CUDA memory record"
     );
@@ -319,7 +319,7 @@ fn launch(
     let label = stage.label();
     job.reporter.stage(&format!("{label} · checking GPU"))?;
     client
-        .gpu_admission(job.settings.variant, Exporter::Hybrid, job.cancel)?
+        .native_admission(stage.into(), job.cancel)?
         .require("native CUDA pass")?;
     let mut child = cmd.spawn().wrap_err("Starting guarded CUDA child")?;
     let status = match wait(&mut child, job, root, stage) {

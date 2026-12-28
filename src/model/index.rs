@@ -3,6 +3,7 @@ use super::TensorInfo;
 use super::WeightReport;
 use crate::json::Node;
 use crate::sdk::Configuration;
+use crate::sdk::EtaBasis;
 use crate::sdk::Progress;
 use eyre::Result;
 use eyre::WrapErr;
@@ -153,6 +154,7 @@ impl Index {
             items_done: 0,
             items_total: Some(u64::try_from(table.len())?),
             phase: "header checked".into(),
+            eta_basis: EtaBasis::Bytes,
             ..Progress::default()
         };
         progress.measure(start.elapsed());
@@ -227,10 +229,6 @@ impl Index {
                 progress.bytes_done += u64::try_from(count)?;
                 if last.elapsed() >= Duration::from_millis(750) {
                     progress.measure(self.start.elapsed());
-                    progress.eta_seconds = progress.bytes_per_second.map(|rate| {
-                        let bytes = self.report.file_bytes.saturating_sub(progress.bytes_done);
-                        byte_seconds(bytes, rate)
-                    });
                     observe(progress);
                     last = Instant::now();
                 }
@@ -259,13 +257,6 @@ impl Index {
 }
 
 pub(super) type TensorVisitor<'a> = dyn FnMut(&TensorInfo, &[u8]) -> Result<()> + 'a;
-#[expect(
-    clippy::cast_precision_loss,
-    reason = "A display estimate only. The exact counter is preserved as u64."
-)]
-fn byte_seconds(bytes: u64, rate: f64) -> f64 {
-    bytes as f64 / rate
-}
 
 /// Inspect a native header and optionally verify every byte. Neither mode loads a GPU.
 /// Prefix selection is explicit so callers do not receive thousands of rows by default.

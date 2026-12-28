@@ -13,6 +13,7 @@ use crate::model::Role;
 use crate::model::WeightReport;
 use crate::sdk::Client;
 use crate::sdk::GpuStageMemory;
+use crate::sdk::NativeStage;
 use crate::sdk::Progress;
 use eyre::Result;
 use eyre::WrapErr;
@@ -135,7 +136,7 @@ impl Encoder {
             "Choose one or both DINOv3 grids"
         );
         let lease = Arc::new(client.model_lease()?);
-        let mut pass = CudaPass::start(client, cancel)?;
+        let mut pass = CudaPass::start(client, NativeStage::Dino, cancel)?;
         pass.before("DINOv3 parameter read", cancel)?;
         let mut encoder = Self::load_on(
             client,

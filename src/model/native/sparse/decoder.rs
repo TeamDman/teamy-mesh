@@ -2,6 +2,7 @@ use super::super::Weights;
 use super::super::cuda_mailbox::CudaMailbox;
 use super::super::cuda_pass::CudaPass;
 use super::super::cuda_stage::CudaStage;
+use super::decode_event::DecodeEvent;
 use super::decode_request::DecodeRequest;
 use super::decoded::Decoded;
 use super::dual::Dual;
@@ -17,6 +18,7 @@ use crate::model::DecodeTarget;
 use crate::model::Precision;
 use crate::model::Role;
 use crate::sdk::Client;
+use crate::sdk::EtaBasis;
 use crate::sdk::Progress;
 use eyre::Result;
 use eyre::ensure;
@@ -166,7 +168,7 @@ impl SparseDecoder {
                 inputs.latent.grid.xyz.len() <= limit,
                 "CUDA decoder exceeds {limit} input cells"
             );
-            let mut pass = CudaPass::start(client, cancel)?;
+            let mut pass = CudaPass::start(client, req.target.into(), cancel)?;
             pass.before("sparse decoder parameter read", cancel)?;
             let mut network = Self::load_on(
                 client,
@@ -233,13 +235,21 @@ impl SparseDecoder {
             progress: Progress {
                 phase: format!("{:?} · sparse projection", req.target),
                 items_total: Some(38),
+                eta_basis: EtaBasis::Unavailable,
                 ..Progress::default()
             },
         };
         let start = Instant::now();
         observe(&report.progress);
-        let mut step = |name: &str, n: Option<usize>| -> Result<()> {
+        let mut step = |event: DecodeEvent<'_>| -> Result<()> {
             cancel.bail_if_cancelled()?;
+            let (name, n) = match event {
+                DecodeEvent::Operation(name, n) => (name, n),
+                DecodeEvent::Cells(progress) => {
+                    observe(progress);
+                    return Ok(());
+                }
+            };
             if let Some(gpu) = pass {
                 gpu.block(cancel)?;
             }
@@ -278,7 +288,7 @@ impl SparseDecoder {
         target: DecodeTarget,
         latent: Latent,
         mut guide: Guide,
-        mut step: impl FnMut(&str, Option<usize>) -> Result<()>,
+        mut step: impl FnMut(DecodeEvent<'_>) -> Result<()>,
         pass: Option<&CudaPass>,
         cancel: &CancellationScope,
     ) -> Result<Decoded> {
@@ -289,7 +299,7 @@ impl SparseDecoder {
         };
         let projected = self.weights.linear(&latent.features, "from_latent", true)?;
         let mut group = State::new(latent.grid, projected, cancel)?;
-        step("projection", None)?;
+        step(DecodeEvent::Operation("projection", None))?;
         for (level, count) in BLOCKS.into_iter().enumerate() {
             if let Some(gpu) = pass {
                 gpu.before(&format!("{target:?} sparse level {level}"), cancel)?;
@@ -297,7 +307,7 @@ impl SparseDecoder {
             for block in 0..count {
                 let name = format!("blocks.{level}.{block}");
                 layers.residual(&mut group, &name)?;
-                step(&name, None)?;
+                step(DecodeEvent::Operation(&name, None))?;
             }
             let key = format!("blocks.{level}.{count}");
             if target != DecodeTarget::Texture {
@@ -307,19 +317,36 @@ impl SparseDecoder {
             if target == DecodeTarget::Cascade && level == 3 {
                 // The final feature projection cannot affect the selected coordinates.
                 // The next sampler consumes only the quantized occupancy mask.
-                step("cascade coordinates", Some(next.xyz.len()))?;
+                step(DecodeEvent::Operation(
+                    "cascade coordinates",
+                    Some(next.xyz.len()),
+                ))?;
                 return Ok(Decoded::Cascade(next.cascade(cancel)?));
             }
             if level + 1 == BLOCKS.len() {
-                let out = layers.finish(group, &key, &next, &picks)?;
-                step(&format!("{}³ grid", next.side), Some(next.xyz.len()))?;
+                let mut unit = Progress {
+                    phase: format!("{target:?} · {}³ cells", next.side),
+                    items_total: Some(u64::try_from(next.xyz.len())?),
+                    ..Progress::default()
+                };
+                let mut begin = None;
+                let out = layers.finish(group, &key, &next, &picks, |done| {
+                    let started = begin.get_or_insert_with(Instant::now);
+                    unit.items_done = u64::try_from(done)?;
+                    unit.measure(started.elapsed());
+                    step(DecodeEvent::Cells(&unit))
+                })?;
+                step(DecodeEvent::Operation(
+                    &format!("{}³ grid", next.side),
+                    Some(next.xyz.len()),
+                ))?;
                 return Self::finish(target, &next, &out.f_to_device(Device::Cpu)?, guide, cancel);
             }
             group = layers.expand(group, &key, next, &picks)?;
-            step(
+            step(DecodeEvent::Operation(
                 &format!("{}³ grid", group.grid.side),
                 Some(group.grid.xyz.len()),
-            )?;
+            ))?;
         }
         eyre::bail!("No final sparse layer");
     }

@@ -10,6 +10,9 @@ pub struct GpuStageMemory {
     /// Optional device-wide evidence. Separate from allocator measurements.
     #[facet(default)]
     pub board: Option<GpuBoardSamples>,
+    /// Upper bound on the private CUDA allocator. Present on capped passes.
+    #[facet(default)]
+    pub allocator_ceiling_mib: Option<u32>,
     pub reserved_before_bytes: u64,
     pub peak_reserved_bytes: u64,
     pub incremental_reserved_bytes: u64,
@@ -20,6 +23,9 @@ impl GpuStageMemory {
     pub(crate) fn valid(&self) -> bool {
         !self.stage.is_empty()
             && self.board.as_ref().is_none_or(GpuBoardSamples::valid)
+            && self.allocator_ceiling_mib.is_none_or(|cap| {
+                cap > 0 && cap <= 12_282 && self.peak_reserved_bytes <= (u64::from(cap) << 20)
+            })
             && self
                 .peak_reserved_bytes
                 .checked_sub(self.reserved_before_bytes)
@@ -39,6 +45,7 @@ mod tests {
         let mut row = GpuStageMemory {
             stage: "decode".into(),
             board: None,
+            allocator_ceiling_mib: None,
             reserved_before_bytes: 4096,
             peak_reserved_bytes: 4096,
             incremental_reserved_bytes: 0,
@@ -46,6 +53,13 @@ mod tests {
             peak_allocated_bytes: 1024,
         };
         assert!(row.valid());
+        row.allocator_ceiling_mib = Some(0);
+        assert!(!row.valid());
+        row.allocator_ceiling_mib = Some(1);
+        row.peak_reserved_bytes = 1_048_577;
+        row.incremental_reserved_bytes = 1_048_577 - 4096;
+        assert!(!row.valid());
+        row.incremental_reserved_bytes = 0;
         row.peak_reserved_bytes = 1024;
         assert!(!row.valid());
         row.peak_reserved_bytes = 8192;

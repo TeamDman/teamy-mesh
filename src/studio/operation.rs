@@ -13,6 +13,7 @@ use crate::sdk::Backend;
 use crate::sdk::Client;
 use crate::sdk::JobId;
 use crate::sdk::JobVolume;
+use crate::sdk::NativeStage;
 use crate::sdk::Request;
 use crate::sdk::Settings;
 use crate::sdk::Task;
@@ -148,11 +149,15 @@ pub(crate) fn gpu_message(
     let worker = client.worker_status()?;
     let cuda = worker.running && worker.backend == Backend::NativeCuda;
     let request = if cuda {
-        Settings::default()
+        Settings::default().for_backend(Backend::NativeCuda)
     } else {
         settings.for_backend(Backend::Reference)
     };
-    let estimate = client.gpu_admission(request.variant, request.exporter, cancel)?;
+    let estimate = if cuda {
+        client.native_admission(NativeStage::Pipeline, cancel)?
+    } else {
+        client.gpu_admission(request.variant, request.exporter, cancel)?
+    };
     let label = if estimate.eligible {
         "Capacity available".to_owned()
     } else if estimate.free_mib < estimate.required_free_mib {

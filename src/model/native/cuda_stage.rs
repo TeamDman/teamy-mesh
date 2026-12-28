@@ -1,5 +1,6 @@
 use crate::model::DecodeTarget;
 use crate::model::Stage;
+use crate::sdk::NativeStage;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum CudaStage {
@@ -30,5 +31,14 @@ impl CudaStage {
 impl From<Stage> for CudaStage {
     fn from(value: Stage) -> Self {
         Self::Flow(value)
+    }
+}
+
+impl From<CudaStage> for NativeStage {
+    fn from(value: CudaStage) -> Self {
+        match value {
+            CudaStage::Flow(stage) => stage.into(),
+            CudaStage::Decode(target) => target.into(),
+        }
     }
 }

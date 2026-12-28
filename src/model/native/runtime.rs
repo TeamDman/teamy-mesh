@@ -5,8 +5,8 @@ use crate::model::Stage;
 use crate::reference::game_check;
 use crate::sdk::Backend;
 use crate::sdk::Client;
-use crate::sdk::Exporter;
 use crate::sdk::JobSpec;
+use crate::sdk::NativeStage;
 use crate::sdk::Variant;
 use crate::worker::Artifact;
 use crate::worker::Reporter;
@@ -127,7 +127,7 @@ impl NativeRuntime {
             if !checkpoint {
                 reporter.stage("Checking GPU before image encoding")?;
                 self.client
-                    .gpu_admission(variant, Exporter::Hybrid, cancel)?
+                    .native_admission(NativeStage::Pipeline, cancel)?
                     .require("native CUDA generation")?;
             }
         }

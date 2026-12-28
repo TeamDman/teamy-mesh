@@ -7,6 +7,8 @@ use super::structure_volume::occupancy;
 use crate::model::Precision;
 use crate::model::Role;
 use crate::sdk::Client;
+use crate::sdk::EtaBasis;
+use crate::sdk::NativeStage;
 use crate::sdk::Progress;
 use eyre::Result;
 use eyre::ensure;
@@ -97,7 +99,7 @@ impl StructureDecoder {
         cancel.bail_if_cancelled()?;
         ensure!(matches!(side, 32 | 64), "Choose a 32 or 64 voxel side");
         let lease = Arc::new(client.model_lease()?);
-        let mut pass = CudaPass::start(client, cancel)?;
+        let mut pass = CudaPass::start(client, NativeStage::DecodeStructure, cancel)?;
         pass.before("structure decoder parameter read", cancel)?;
         let mut decoder = Self::load_on(
             client,
@@ -143,6 +145,7 @@ impl StructureDecoder {
         let mut progress = Progress {
             phase: "structure · decoding".into(),
             items_total: Some(12),
+            eta_basis: EtaBasis::Unavailable,
             ..Progress::default()
         };
         observe(&progress);

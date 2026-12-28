@@ -5,8 +5,10 @@ use super::Sampling;
 use super::cuda_mailbox::CudaMailbox;
 use crate::model::Precision;
 use crate::reference::GpuLease;
+use crate::sdk::Backend;
 use crate::sdk::Client;
 use crate::sdk::GpuStageMemory;
+use crate::sdk::NativeStage;
 use crate::sdk::Progress;
 use crate::sdk::Settings;
 use crate::sdk::Variant;
@@ -19,15 +21,19 @@ use tch::Device;
 use teamy_cancellation::CancellationScope;
 
 unsafe extern "C" {
-    fn mesh_accelerator(operation: i32, stats: *mut i64) -> i32;
+    fn mesh_accelerator(operation: i32, stats: *mut i64, ceiling_mib: u32) -> i32;
 }
 
 /// The pinned ABI has no accelerator memory-statistics wrapper in tch 0.24.
 fn accelerator(operation: i32) -> Result<[u64; 4]> {
+    accelerator_with_limit(operation, 0)
+}
+
+fn accelerator_with_limit(operation: i32, ceiling_mib: u32) -> Result<[u64; 4]> {
     let mut values = [0_i64; 4];
     // SAFETY: The C shim has a no-throw ABI, writes at most four aligned
     // int64_t counters, and retains no pointer. It only observes device 0.
-    let status = unsafe { mesh_accelerator(operation, values.as_mut_ptr()) };
+    let status = unsafe { mesh_accelerator(operation, values.as_mut_ptr(), ceiling_mib) };
     ensure!(
         status == 0,
         "LibTorch accelerator operation {operation} failed ({status})"
@@ -63,20 +69,35 @@ fn check_environment() -> Result<()> {
     Ok(())
 }
 
-/// A CUDA stage is a short, exclusive pass. No other model type, exporter or
-/// variant is silently substituted. Use the measured *whole* Turbo Hybrid
-/// envelope, including setup and the 2 GiB reserve, for initial qualification.
+/// A CUDA stage is a short, exclusive pass with a measured peak and a hard
+/// private allocator ceiling. Every estimate separately budgets memory for
+/// setup, pending reservations and the 2 GiB safety margin.
 pub(super) struct CudaPass {
+    ceiling_mib: u32,
     lease: RefCell<GpuLease>,
     baseline: [u64; 4],
 }
 
 impl CudaPass {
-    pub(super) fn start(client: &Client, cancel: &CancellationScope) -> Result<Self> {
+    pub(super) fn start(
+        client: &Client,
+        stage: NativeStage,
+        cancel: &CancellationScope,
+    ) -> Result<Self> {
+        ensure!(
+            stage != NativeStage::Pipeline,
+            "A CUDA pass must select one operator group"
+        );
+        let ceiling_mib = stage.ceiling_mib();
         check_environment()?;
-        let mut lease = GpuLease::acquire(client, Settings::default(), cancel)?;
+        let mut lease = GpuLease::acquire(
+            client,
+            Settings::default().for_backend(Backend::NativeCuda),
+            Some(stage),
+            cancel,
+        )?;
         lease.before_stage(
-            Settings::default(),
+            Settings::default().for_backend(Backend::NativeCuda),
             "LibTorch CUDA initialization",
             None,
             cancel,
@@ -85,7 +106,7 @@ impl CudaPass {
         GpuLease::check_board(cancel)?;
         let probe = tch::Tensor::f_zeros([1], (tch::Kind::Float, Device::Cuda(0)))?;
         drop(probe);
-        let _ = accelerator(4)?;
+        let _ = accelerator_with_limit(4, ceiling_mib)?;
         let _ = accelerator(3)?;
         let baseline = accelerator(1)?;
         ensure!(
@@ -93,6 +114,7 @@ impl CudaPass {
             "Expected a fresh CUDA allocator"
         );
         Ok(Self {
+            ceiling_mib,
             lease: RefCell::new(lease),
             baseline,
         })
@@ -100,14 +122,17 @@ impl CudaPass {
     pub(super) fn before(&self, stage: &str, cancel: &CancellationScope) -> Result<()> {
         let reserved = accelerator(2)?[0];
         self.lease.try_borrow_mut()?.before_stage(
-            Settings::default(),
+            Settings::default().for_backend(Backend::NativeCuda),
             stage,
             Some(u32::try_from(reserved >> 20)?),
             cancel,
         )
     }
     pub(super) fn monitor(&self, cancel: &CancellationScope) -> Result<()> {
-        self.lease.try_borrow_mut()?.monitor(cancel)
+        self.lease.try_borrow_mut()?.monitor_cuda(cancel, || {
+            let reserved = accelerator(2)?[0];
+            Ok(u32::try_from(reserved >> 20)?)
+        })
     }
     pub(super) fn block(&self, cancel: &CancellationScope) -> Result<()> {
         let _ = accelerator(0)?;
@@ -139,6 +164,7 @@ impl CudaPass {
         let row = GpuStageMemory {
             stage,
             board: Some(self.lease.try_borrow_mut()?.observe(cancel)?),
+            allocator_ceiling_mib: Some(self.ceiling_mib),
             reserved_before_bytes: self.baseline[0],
             peak_reserved_bytes: peak,
             incremental_reserved_bytes: peak
@@ -148,7 +174,7 @@ impl CudaPass {
             peak_allocated_bytes: active_peak,
         };
         ensure!(
-            row.valid() && peak > 0 && active_peak > 0 && peak <= 12_288 << 20,
+            row.valid() && peak > 0 && active_peak > 0 && peak <= u64::from(self.ceiling_mib) << 20,
             "Invalid or oversized CUDA stage allocation"
         );
         Ok(row)
@@ -175,7 +201,7 @@ pub(crate) fn sample_cuda(
     let owner = Arc::new(lease);
     let recovery = mailbox.as_ref().map(|parent| parent.recovery.clone());
     CudaMailbox::supervise(mailbox, observe, cancel, |mut notify| {
-        let mut pass = CudaPass::start(client, cancel)?;
+        let mut pass = CudaPass::start(client, request.stage.into(), cancel)?;
         // All tensor owners drop before the lease, including on failure.
         let mut result = {
             let mut job = Sampling::prepare_on(request, Some(&pass), cancel)?;

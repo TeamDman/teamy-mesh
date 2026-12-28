@@ -6,13 +6,16 @@ use super::frame::Frame;
 use super::glb;
 use super::projection::Projection;
 use super::source::Source;
+use super::surface::Surface;
 use crate::asset::Asset;
 use crate::file_io;
+use crate::sdk::EtaBasis;
 use crate::sdk::Progress;
 use crate::sdk::Settings;
 use eyre::Result;
 use eyre::ensure;
 use std::path::PathBuf;
+use std::time::Duration;
 use std::time::Instant;
 use teamy_cancellation::CancellationScope;
 
@@ -59,7 +62,52 @@ impl AssemblyRequest {
         Ok(())
     }
 
-    /// Progress counts baked triangles and final GLB bytes independently.
+    fn surface(
+        &self,
+        source: &Surface,
+        mut report: impl FnMut(&mut Progress, &str),
+        cancel: &CancellationScope,
+    ) -> Result<(Surface, Option<f32>, usize)> {
+        let mut stage = Progress {
+            eta_basis: EtaBasis::Unavailable,
+            ..Progress::default()
+        };
+        if self.preserve {
+            let count = source.faces.len();
+            ensure!(
+                count <= 400_000,
+                "At most 400000 source triangles can be preserved"
+            );
+            return Ok((source.referenced(cancel)?, None, count));
+        }
+        report(&mut stage, "Filling volume");
+        let field = Field::from_surface(source, self.remesh, cancel)?;
+        report(&mut stage, "Extracting surface");
+        let mut extracted = field.extract(cancel)?;
+        let step = field.step;
+        drop(field);
+        let count = extracted.faces.len();
+        let target = usize::try_from(self.triangles)?;
+        // A valid interior-edge collapse always removes two triangles.
+        let planned = count.saturating_sub(target).next_multiple_of(2);
+        stage.items_total = Some(u64::try_from(planned)?);
+        extracted.reduce(
+            target,
+            |left| {
+                stage.items_done = count.saturating_sub(left) as u64;
+                report(&mut stage, "Reducing surface · triangles removed");
+            },
+            cancel,
+        )?;
+        ensure!(
+            extracted.faces.len() <= 400_000,
+            "No safe reduction below 400000 triangles. Choose a coarser grid"
+        );
+        Ok((extracted, Some(step), count))
+    }
+
+    /// Reports indexed source faces, baked output triangles and final GLB
+    /// bytes in separate phases. The receipt counts output faces and bytes.
     /// # Errors
     /// Propagates source validation, rendering, inspection, no-overwrite and cancellation errors.
     pub fn assemble(
@@ -71,9 +119,13 @@ impl AssemblyRequest {
         cancel.bail_if_cancelled()?;
         self.validate()?;
         let mut progress = Progress::default();
+        let mut current = started;
         let mut publish = |progress: &mut Progress, phase: &str| {
-            phase.clone_into(&mut progress.phase);
-            progress.measure(started.elapsed());
+            if progress.phase != phase {
+                current = Instant::now();
+                phase.clone_into(&mut progress.phase);
+            }
+            progress.measure(current.elapsed());
             observe(progress);
         };
         publish(&mut progress, "Validating source");
@@ -84,44 +136,32 @@ impl AssemblyRequest {
             Some(Frame::center(&mut source.mesh, self.remesh, cancel)?)
         };
         let source_triangles = source.mesh.faces.len();
-        let (mut mesh, step, extracted_triangles) = if self.preserve {
-            ensure!(
-                source_triangles <= 400_000,
-                "At most 400000 source triangles can be preserved"
-            );
-            (source.mesh.referenced(cancel)?, None, source_triangles)
-        } else {
-            publish(&mut progress, "Filling volume");
-            let field = Field::from_surface(&source.mesh, self.remesh, cancel)?;
-            publish(&mut progress, "Extracting surface");
-            let mut extracted = field.extract(cancel)?;
-            let step = field.step;
-            drop(field);
-            let count = extracted.faces.len();
-            extracted.reduce(
-                usize::try_from(self.triangles)?,
-                |left| {
-                    publish(
-                        &mut progress,
-                        &format!("Reducing surface · {left} triangles remain"),
-                    );
-                },
-                cancel,
-            )?;
-            ensure!(
-                extracted.faces.len() <= 400_000,
-                "No safe reduction below 400000 triangles. Choose a coarser grid"
-            );
-            (extracted, Some(step), count)
+        let (mut mesh, step, extracted_triangles) =
+            self.surface(&source.mesh, &mut publish, cancel)?;
+        let mut index = Progress {
+            items_total: Some(u64::try_from(source_triangles)?),
+            ..Progress::default()
         };
-        progress.items_total = Some(u64::try_from(mesh.faces.len())?);
-        publish(&mut progress, "Indexing source triangles");
-        let projection = Projection::new(&source, frame.as_ref(), cancel)?;
+        publish(&mut index, "Indexing source triangles");
+        let mut last = Instant::now();
+        let projection = Projection::new(
+            &source,
+            frame.as_ref(),
+            |done| {
+                if done == source_triangles || last.elapsed() >= Duration::from_millis(400) {
+                    index.items_done = done as u64;
+                    publish(&mut index, "Indexing source triangles");
+                    last = Instant::now();
+                }
+            },
+            cancel,
+        )?;
         if let Some(step) = step {
             publish(&mut progress, "Projecting reduced geometry");
             mesh.refine(&projection, step, cancel)?;
         }
         publish(&mut progress, "Packing texture charts");
+        progress.items_total = Some(u64::try_from(mesh.faces.len())?);
         let atlas = Atlas::bake(
             &mesh,
             &projection,
@@ -149,7 +189,9 @@ impl AssemblyRequest {
         publish(&mut progress, "Writing GLB");
         let output = file_io::write_new(&self.output, &data, cancel)?;
         progress.bytes_done = u64::try_from(data.len())?;
-        publish(&mut progress, "Complete");
+        "Complete".clone_into(&mut progress.phase);
+        progress.measure(started.elapsed());
+        observe(&progress);
         Ok(AssemblyReport {
             volume_sampling: matches!(self.input, AssemblyInput::Volume { .. }),
             source_triangles,

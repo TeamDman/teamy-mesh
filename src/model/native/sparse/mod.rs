@@ -1,3 +1,4 @@
+mod decode_event;
 mod decode_request;
 mod decoded;
 mod decoder;

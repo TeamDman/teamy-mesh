@@ -76,7 +76,16 @@ fn real_command_generates_a_welded_manifold_and_two_embedded_maps() -> Result<()
         let _ = request.assemble(|_| {}, &scope).expect_err("existing file");
         assert_eq!(fs::read(&request.output)?, saved);
         request.output = dir.path().join("again.glb");
-        let repeated = request.assemble(|_| {}, &scope)?;
+        let mut indexing = Vec::new();
+        let repeated = request.assemble(
+            |event| {
+                if event.phase == "Indexing source triangles" {
+                    indexing.push((event.items_done, event.items_total));
+                }
+            },
+            &scope,
+        )?;
+        assert_eq!(indexing, [(0, Some(4)), (4, Some(4))]);
         assert_eq!(report.sha256, repeated.sha256);
         assert_eq!(fs::read(&request.output)?, saved);
         Ok(())
@@ -85,7 +94,11 @@ fn real_command_generates_a_welded_manifold_and_two_embedded_maps() -> Result<()
 
 #[test]
 fn cancellation_during_reduction_and_baking_preserves_destination() -> Result<()> {
-    for stage in ["Reducing surface", "Baking materials"] {
+    for stage in [
+        "Reducing surface",
+        "Indexing source triangles",
+        "Baking materials",
+    ] {
         let dir = tempdir()?;
         let request = setup(dir.path())?;
         CancellationToken::new().with_scope(|scope| -> Result<()> {
@@ -93,7 +106,7 @@ fn cancellation_during_reduction_and_baking_preserves_destination() -> Result<()
             let result = request.assemble(
                 |p| {
                     if p.phase.starts_with(stage)
-                        && (stage != "Baking materials" || p.items_done > 0)
+                        && (stage == "Reducing surface" || p.items_done > 0)
                     {
                         reached = true;
                         scope.request_cancel("Stop at a real inner export stage");

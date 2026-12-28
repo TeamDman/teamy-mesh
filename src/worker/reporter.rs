@@ -178,6 +178,7 @@ mod tests {
         let reporter = Reporter::new(Progress::queued(1), Path::new("."));
         let memory = GpuStageMemory {
             board: None,
+            allocator_ceiling_mib: Some(4096),
             stage: "Structure".to_owned(),
             reserved_before_bytes: 0,
             peak_reserved_bytes: 4096,

@@ -8,7 +8,7 @@
 #include <c10/cuda/CUDACachingAllocator.h>
 #endif
 
-extern "C" int mesh_accelerator(int operation, std::int64_t* stats) noexcept {
+extern "C" int mesh_accelerator(int operation, std::int64_t* stats, std::uint32_t ceiling_mib) noexcept {
     try {
         using namespace at::accelerator;
         const auto kind = getAccelerator();
@@ -40,7 +40,15 @@ extern "C" int mesh_accelerator(int operation, std::int64_t* stats) noexcept {
                 // The environment is a first line of defense. Enforce the
                 // ceiling on this process's live allocator and read it back.
                 // Never raise a stricter pre-existing limit.
-                constexpr double ceiling = 0.5;
+                const auto* props = at::cuda::getDeviceProperties(gpu);
+                constexpr std::uint64_t mib = 1u << 20;
+                if (!props || props->totalGlobalMem < 24500 * mib ||
+                        props->totalGlobalMem > 24576 * mib ||
+                        ceiling_mib == 0 || ceiling_mib > 12282) return 7;
+                const auto bytes = static_cast<std::uint64_t>(ceiling_mib) * mib;
+                const auto ceiling = static_cast<double>(bytes) /
+                    static_cast<double>(props->totalGlobalMem);
+                if (!(ceiling > 0.0 && ceiling <= 0.5)) return 7;
                 const auto previous = allocator::getMemoryFraction(gpu);
                 if (!(previous > 0.0 && previous <= 1.0)) return 4;
                 if (previous > ceiling) allocator::setMemoryFraction(ceiling, gpu);

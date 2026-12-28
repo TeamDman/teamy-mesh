@@ -30,8 +30,7 @@ if ([IO.DriveInfo]::new([IO.Path]::GetPathRoot($root)).AvailableFreeSpace -lt 2G
 & (Join-Path $PSScriptRoot 'Assert-MeshTestSpace.ps1')
 & (Join-Path $PSScriptRoot 'Assert-MeshTestActivity.ps1')
 if ($Backend -eq 'native-cuda') {
-    $initial=& $Executable --output-format json model admission --variant turbo --exporter hybrid|ConvertFrom-Json
-    if($LASTEXITCODE -or !$initial.eligible -or $initial.required_free_mib -lt 20294) {throw "Native CUDA admission deferred. $($initial.reason)"}
+    $initial=& (Join-Path $PSScriptRoot 'Assert-MeshCudaAdmission.ps1') -Executable $Executable -Stage pipeline
 }
 $null=New-Item -Path $root -ItemType Directory
 if ($Backend -eq 'native-cuda') {$initial|ConvertTo-Json|Set-Content -LiteralPath (Join-Path $root 'admission.json') -Encoding utf8NoBOM}
@@ -249,7 +248,7 @@ try {
                 throw 'Terminal snapshot lost completed GPU measurements'
             }
             foreach($device in $result.gpu_stages) {
-                & (Join-Path $PSScriptRoot 'Assert-MeshCudaReport.ps1') -Device $device
+                & (Join-Path $PSScriptRoot 'Assert-MeshCudaReport.ps1') -Device $device -RequireLimit
             }
             if (($result.gpu_stages.stage -join ',') -cne 'Structure,Shape512,DecodeCascade,Shape1024,DecodeSurface,Texture,DecodeTexture' -or
                 @($result.gpu_stages|Where-Object {$_.peak_reserved_bytes -le 0 -or $_.incremental_reserved_bytes -ne $_.peak_reserved_bytes}).Count) {

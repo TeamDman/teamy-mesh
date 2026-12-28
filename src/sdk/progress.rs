@@ -1,7 +1,9 @@
+use super::EtaBasis;
 use facet::Facet;
 use std::fmt::Write;
 use std::time::Duration;
-/// Rates are whole-job averages. An input byte rate never predicts model completion.
+/// Average measured rates for this operation. A byte-based ETA applies
+/// only to stages such as weight verification with a known byte count.
 #[derive(Clone, Debug, Facet, PartialEq, Default)]
 pub struct Progress {
     pub phase: String,
@@ -13,6 +15,9 @@ pub struct Progress {
     pub bytes_per_second: Option<f64>,
     pub items_per_second: Option<f64>,
     pub eta_seconds: Option<f64>,
+    /// Preserved across snapshots, including quiet intervals between stage events.
+    #[facet(default)]
+    pub eta_basis: EtaBasis,
 }
 impl Progress {
     pub(crate) fn queued(bytes: u64) -> Self {
@@ -33,11 +38,18 @@ impl Progress {
         let rate = |n: u64| (n > 0 && secs >= 0.1).then(|| n as f64 / secs);
         self.bytes_per_second = rate(self.bytes_done);
         self.items_per_second = rate(self.items_done);
-        self.eta_seconds = match (self.items_total, self.items_per_second) {
-            (Some(total), Some(r)) if self.items_done >= 2 && total > self.items_done => {
-                Some((total - self.items_done) as f64 / r)
-            }
-            _ => None,
+        self.eta_seconds = match self.eta_basis {
+            EtaBasis::Items if self.items_done >= 2 => self
+                .items_total
+                .zip(self.items_per_second)
+                .filter(|(total, _)| *total > self.items_done)
+                .map(|(total, r)| (total - self.items_done) as f64 / r),
+            EtaBasis::Bytes => self
+                .bytes_total
+                .zip(self.bytes_per_second)
+                .filter(|(total, _)| *total > self.bytes_done)
+                .map(|(total, r)| (total - self.bytes_done) as f64 / r),
+            EtaBasis::Items | EtaBasis::Unavailable => None,
         };
     }
     #[must_use]
@@ -95,6 +107,10 @@ impl Progress {
     pub(crate) fn item_speed(rate: f64) -> String {
         if rate > 0.0 && rate < 0.1 {
             format!("{}/item", Self::time(rate.recip()))
+        } else if rate >= 1_000_000. {
+            format!("{:.1}M items/s", rate / 1_000_000.)
+        } else if rate >= 1_000. {
+            format!("{:.1}k items/s", rate / 1_000.)
         } else {
             format!("{rate:.2} items/s")
         }
@@ -129,6 +145,46 @@ mod tests {
         assert!(step.label().contains("4 h 00 min left"));
         assert_eq!(step.items_per_second, Some(0.025));
         assert_eq!(step.eta_seconds, Some(14400.0));
+    }
+
+    #[test]
+    fn duration_basis_survives_serialization_and_rerating() -> eyre::Result<()> {
+        let mut work = Progress {
+            items_done: 3,
+            items_total: Some(6),
+            bytes_done: 100,
+            bytes_total: Some(400),
+            eta_basis: EtaBasis::Bytes,
+            ..Progress::default()
+        };
+        work.measure(Duration::from_secs(2));
+        assert_eq!(work.eta_seconds, Some(6.));
+        let mut work: Progress = facet_json::from_str(&facet_json::to_string(&work)?)?;
+        work.measure(Duration::from_secs(4));
+        assert_eq!(work.eta_seconds, Some(12.));
+        work.eta_basis = EtaBasis::Unavailable;
+        work.measure(Duration::from_secs(8));
+        assert_eq!(work.eta_seconds, None);
+        assert_eq!(work.items_per_second, Some(0.375));
+        assert_eq!(work.bytes_per_second, Some(12.5));
+        Ok(())
+    }
+    #[test]
+    fn byte_basis_never_guesses_an_unknown_total() {
+        let mut work = Progress {
+            items_done: 3,
+            items_total: Some(4),
+            bytes_done: 42,
+            eta_basis: EtaBasis::Bytes,
+            ..Progress::default()
+        };
+        work.measure(Duration::from_secs(1));
+        assert_eq!(work.eta_seconds, None);
+        work.bytes_total = Some(42);
+        work.measure(Duration::from_secs(2));
+        assert_eq!(work.eta_seconds, None);
+        assert_eq!(Progress::item_speed(45_234.0), "45.2k items/s");
+        assert_eq!(Progress::item_speed(3_458_720.0), "3.5M items/s");
     }
 
     #[test]

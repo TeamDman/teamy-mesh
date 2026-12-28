@@ -18,11 +18,19 @@ impl<'a> Projection<'a> {
     pub(super) fn new(
         source: &'a Source,
         frame: Option<&'a Frame>,
+        mut progress: impl FnMut(usize),
         cancel: &CancellationScope,
     ) -> Result<Self> {
         let mut faces: Vec<_> = (0..u32::try_from(source.mesh.faces.len())?).collect();
         let mut nodes = Vec::new();
-        Node::build(&source.mesh, &mut faces, 0, &mut nodes, cancel)?;
+        Node::build(
+            &source.mesh,
+            &mut faces,
+            0,
+            &mut nodes,
+            &mut progress,
+            cancel,
+        )?;
         Ok(Self {
             source,
             frame,

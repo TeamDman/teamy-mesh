@@ -118,7 +118,7 @@ impl Session {
         let variant = settings.variant;
         let name = format!("teamy-mesh-{}", Uuid::new_v4().simple());
         let mut command = machine.launch(&name, config, variant, cancel)?;
-        let lease = GpuLease::acquire(client, settings, cancel)?;
+        let lease = GpuLease::acquire(client, settings, None, cancel)?;
         let mut child = command
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())

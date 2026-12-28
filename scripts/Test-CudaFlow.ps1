@@ -57,7 +57,7 @@ function Confirm-MeshFlowReceipts([int]$ThroughStep) {
         $record=Get-Content -Raw -LiteralPath $item.FullName|ConvertFrom-Json -Depth 64
         $r=$record.Receipt
         $device=$r.gpu_stage
-        & (Join-Path $PSScriptRoot 'Assert-MeshCudaReport.ps1') -Device $device
+        & (Join-Path $PSScriptRoot 'Assert-MeshCudaReport.ps1') -Device $device -Admission $record.Admission
         $path=Join-Path $out ('step-{0:d2}.json' -f $end)
         $step=Get-Content -Raw -LiteralPath $path|ConvertFrom-Json
         if ($record.Seconds -le 0 -or !$record.Admission.eligible -or $record.Admission.safety_mib -lt 2048 -or
@@ -169,10 +169,7 @@ foreach ($selected in $Stages) {
         if ($CheckOnly) {throw "Missing GPU steps for $stage"}
         & (Join-Path $PSScriptRoot 'Assert-MeshTestActivity.ps1')
         if ((Get-CimInstance -ClassName Win32_OperatingSystem).FreePhysicalMemory -lt 14MB) {throw 'Need 14 GiB of host RAM'}
-        $admission=& $mesh --output-format json model admission --variant turbo --exporter hybrid|ConvertFrom-Json
-        if($LASTEXITCODE -or !$admission.eligible -or $admission.required_free_mib -lt 20294) {
-            throw "Full Turbo budget unavailable. $($admission.reason)"
-        }
+        $admission=& (Join-Path $PSScriptRoot 'Assert-MeshCudaAdmission.ps1') -Executable $mesh -Stage $stage
         $prefix=Join-Path $destination "$stage-$($previous+1)-$wanted"
         if (Test-Path -LiteralPath "$prefix.json"){throw 'Receipt exists'}
         $watch=[Diagnostics.Stopwatch]::StartNew()

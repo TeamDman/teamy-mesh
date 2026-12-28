@@ -87,10 +87,8 @@ foreach ($choice in $Stages) {
         $admission=$null
         if (!$Cpu) {
             $options+='--cuda'
-            $admission=& $mesh --output-format json model admission --variant turbo --exporter hybrid|ConvertFrom-Json
-            if ($LASTEXITCODE -or !$admission.eligible -or $admission.required_free_mib -lt 20294) {
-                throw "Full Turbo envelope unavailable. $($admission.reason)"
-            }
+            $name=if ($stage -eq 'encode') {'dino'} else {'decode-structure'}
+            $admission=& (Join-Path $PSScriptRoot 'Assert-MeshCudaAdmission.ps1') -Executable $mesh -Stage $name
         }
         $watch=[Diagnostics.Stopwatch]::StartNew()
         $result=& $native --output-format json @options
@@ -105,7 +103,7 @@ foreach ($choice in $Stages) {
         if ($value.gpu_stage -or $record.Admission) {throw 'Unexpected device activity in CPU control'}
     } else {
         $device=$value.gpu_stage
-        & (Join-Path $PSScriptRoot 'Assert-MeshCudaReport.ps1') -Device $device
+        & (Join-Path $PSScriptRoot 'Assert-MeshCudaReport.ps1') -Device $device -Admission $record.Admission
         if (!$record.Admission.eligible -or $record.Admission.safety_mib -lt 2048 -or $device.stage -cne $label -or
             $device.peak_reserved_bytes -le 0 -or $device.peak_reserved_bytes -gt 12GB -or $device.incremental_reserved_bytes -ne $device.peak_reserved_bytes) {
             throw "Invalid CUDA $stage receipt"

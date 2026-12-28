@@ -2,10 +2,22 @@
 # Validate saved measurements without contacting the device.
 [CmdletBinding()]
 param(
-    [Parameter(Mandatory)]$Device
+    [Parameter(Mandatory)]$Device,
+    $Admission,
+    [switch]$RequireLimit
 )
 $ErrorActionPreference='Stop'
 Set-StrictMode -Version Latest
+$hasCap=$null -ne $Device.PSObject.Properties['allocator_ceiling_mib']
+$hasBudget=$Admission -and $null -ne $Admission.PSObject.Properties['allocator_ceiling_mib']
+if (($RequireLimit -or $hasBudget) -and !$hasCap) {throw "Missing stage cap on $($Device.stage)"}
+if ($hasCap) {
+    $cap=$Device.allocator_ceiling_mib
+    if ($cap -le 0 -or $cap -gt 12282 -or $Device.peak_reserved_bytes -gt ($cap*1MB) -or
+        ($hasBudget -and ($cap -ne $Admission.allocator_ceiling_mib -or $Device.stage -ne ($Admission.native_stage -replace '-','')))) {
+        throw "CUDA allocator cap mismatch for $($Device.stage)"
+    }
+}
 $b=$Device.board
 if ($Device.peak_reserved_bytes -le 0 -or $Device.peak_reserved_bytes -gt (12282*1MB) -or
     $Device.reserved_before_bytes -ne 0 -or $Device.allocated_before_bytes -ne 0 -or

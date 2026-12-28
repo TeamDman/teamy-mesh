@@ -7,6 +7,8 @@ use super::neighbors::Neighbors;
 use super::state::State;
 use eyre::Result;
 use eyre::ensure;
+use std::time::Duration;
+use std::time::Instant;
 use tch::Tensor;
 use teamy_cancellation::CancellationScope;
 
@@ -151,6 +153,7 @@ impl Layers<'_> {
         key: &str,
         grid: &Grid,
         picks: &[i32],
+        mut progress: impl FnMut(i64) -> Result<()>,
     ) -> Result<Tensor> {
         let (hidden, skip) = self.children(group, key, picks)?;
         let kind = hidden.f_kind()?;
@@ -162,6 +165,8 @@ impl Layers<'_> {
         );
         let projection = Projection::new(self.weights, "output_layer", true, kind)?;
         let result = Tensor::f_zeros([rows, channels], (kind, hidden.device()))?;
+        let mut last = Instant::now();
+        progress(0)?;
         Neighbors::stream(
             grid,
             &hidden,
@@ -176,6 +181,14 @@ impl Layers<'_> {
                 result
                     .f_narrow(0, offset, n)?
                     .f_copy_(&projection.apply(&norm)?)?;
+                let done = offset + n;
+                if done == rows || last.elapsed() >= Duration::from_millis(400) {
+                    if let Some(pass) = self.pass {
+                        pass.block(self.cancel)?;
+                    }
+                    progress(done)?;
+                    last = Instant::now();
+                }
                 Ok(())
             },
         )?;

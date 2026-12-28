@@ -1,5 +1,6 @@
 use super::Client;
 use super::Exporter;
+use super::NativeStage;
 use super::Variant;
 use crate::reference::assess_gpu;
 use eyre::Result;
@@ -8,13 +9,20 @@ use eyre::ensure;
 use facet::Facet;
 use teamy_cancellation::CancellationScope;
 
-/// Cold-start estimate for the isolated GPU reference. No CUDA context, weights
+/// Cold-start estimate for the selected GPU execution. No CUDA context, weights
 /// or container are created. All sizes in this receipt are binary MiB.
 #[derive(Clone, Debug, Facet, PartialEq, Eq)]
 pub struct GpuAdmission {
     pub variant: Variant,
     pub exporter: Exporter,
+    /// Present only for a specific native CUDA pass or the full native job.
+    #[facet(default)]
+    pub native_stage: Option<NativeStage>,
+    /// Measured private allocator peak. Native admission budgets the harder limit below.
     pub torch_peak_reserved_mib: u32,
+    /// Enforced on the native process before any parameter transfer.
+    #[facet(default)]
+    pub allocator_ceiling_mib: Option<u32>,
     pub setup_allowance_mib: u32,
     pub non_torch_allowance_mib: u32,
     pub resident_credit_mib: u32,
@@ -59,7 +67,7 @@ impl GpuAdmission {
             (Variant::Turbo, Exporter::Voyager) => (16_626, 19_223),
             (Variant::Stock, Exporter::Voyager) => (16_650, 19_215),
             (_, Exporter::Rust) => {
-                bail!("The Rust exporter uses the native CPU backend");
+                bail!("For the Rust exporter, select a native CUDA stage or use CPU execution");
             }
         };
         Ok((reserved, board - reserved - Self::SETUP_MIB))
@@ -86,6 +94,18 @@ impl Client {
         exporter: Exporter,
         cancel: &CancellationScope,
     ) -> Result<GpuAdmission> {
-        assess_gpu(self, variant, exporter, cancel)
+        assess_gpu(self, variant, exporter, None, cancel)
+    }
+
+    /// Read an estimate for one fixed native Turbo pass without initializing the device.
+    ///
+    /// # Errors
+    /// Propagates driver and reservation errors.
+    pub fn native_admission(
+        &self,
+        stage: NativeStage,
+        cancel: &CancellationScope,
+    ) -> Result<GpuAdmission> {
+        assess_gpu(self, Variant::Turbo, Exporter::Rust, Some(stage), cancel)
     }
 }

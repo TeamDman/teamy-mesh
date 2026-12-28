@@ -18,6 +18,7 @@ impl Node {
         ids: &mut [u32],
         start: usize,
         nodes: &mut Vec<Self>,
+        progress: &mut impl FnMut(usize),
         cancel: &CancellationScope,
     ) -> Result<usize> {
         let index = nodes.len();
@@ -59,9 +60,17 @@ impl Node {
                 center(a).total_cmp(&center(b)).then(a.cmp(b))
             });
             let (left, right) = ids.split_at_mut(middle);
-            Self::build(mesh, left, start, nodes, cancel)?;
-            let next = Self::build(mesh, right, start + middle, nodes, cancel)?;
+            Self::build(mesh, left, start, nodes, progress, cancel)?;
+            let next = Self::build(mesh, right, start + middle, nodes, progress, cancel)?;
             nodes[index].right = Some(next);
+        } else {
+            // Leaf ranges are disjoint and visited in ascending order.
+            // Count a face once, after committing its leaf's bounds.
+            let done = start + ids.len();
+            if done == mesh.faces.len() || start / 16_384 != done / 16_384 {
+                progress(done);
+                cancel.bail_if_cancelled()?;
+            }
         }
         Ok(index)
     }

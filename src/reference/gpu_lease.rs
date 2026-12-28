@@ -1,10 +1,13 @@
 use super::process::hidden;
 use super::process::probe;
 use super::sample::Sample;
+#[cfg(feature = "native-encoder")]
+use crate::sdk::Backend;
 use crate::sdk::Client;
 use crate::sdk::Exporter;
 use crate::sdk::GpuAdmission;
 use crate::sdk::GpuBoardSamples;
+use crate::sdk::NativeStage;
 use crate::sdk::Settings;
 use crate::sdk::Variant;
 use eyre::Result;
@@ -52,6 +55,7 @@ pub(crate) struct GpuLease {
     abandoned: bool,
     last_check: Instant,
     board: GpuBoardSamples,
+    native_stage: Option<NativeStage>,
 }
 
 #[cfg(windows)]
@@ -92,12 +96,24 @@ pub(crate) fn assess_gpu(
     client: &Client,
     variant: Variant,
     exporter: Exporter,
+    native_stage: Option<NativeStage>,
     cancel: &CancellationScope,
 ) -> Result<GpuAdmission> {
     cancel.bail_if_cancelled()?;
-    let mut report = sample(cancel)?.budget(variant, exporter, None, client.pending_gpu_mib()?)?;
+    let mut report = sample(cancel)?.budget(
+        variant,
+        exporter,
+        native_stage,
+        None,
+        client.pending_gpu_mib()?,
+    )?;
     // The advisory check never holds the device across slow driver queries.
-    let availability = game_check().and_then(|()| {
+    let activity = if native_stage.is_some() {
+        GpuLease::check_board(cancel)
+    } else {
+        game_check()
+    };
+    let availability = activity.and_then(|()| {
         let lease = GpuLease::claim(client)?;
         ensure!(
             !lease.abandoned,
@@ -155,6 +171,7 @@ impl GpuLease {
             mutex,
             last_check: Instant::now(),
             board: GpuBoardSamples::default(),
+            native_stage: None,
         })
     }
     #[cfg(not(windows))]
@@ -162,7 +179,6 @@ impl GpuLease {
         bail!("Mesh GPU requires the Windows guard")
     }
 
-    #[cfg(feature = "native-encoder")]
     pub(crate) fn check_board(cancel: &CancellationScope) -> Result<()> {
         let mut command = Command::new("nvidia-smi");
         command.args([
@@ -181,9 +197,14 @@ impl GpuLease {
     pub(crate) fn acquire(
         client: &Client,
         settings: Settings,
+        native_stage: Option<NativeStage>,
         cancel: &CancellationScope,
     ) -> Result<Self> {
         let mut lease = Self::claim(client)?;
+        if native_stage.is_some() {
+            Self::check_board(cancel)?;
+        }
+        lease.native_stage = native_stage;
         for i in 0..3 {
             if i > 0 {
                 for _ in 0..10 {
@@ -208,7 +229,13 @@ impl GpuLease {
         let reading = sample(cancel)?;
         let pending = self.client.pending_gpu_mib()?;
         reading
-            .budget(settings.variant, settings.exporter, resident_mib, pending)?
+            .budget(
+                settings.variant,
+                settings.exporter,
+                self.native_stage,
+                resident_mib,
+                pending,
+            )?
             .require(stage)?;
         reading.record(pending, &mut self.board)?;
         game_check()?;
@@ -229,6 +256,23 @@ impl GpuLease {
         game_check()?;
         self.record_capacity(cancel)?;
         Ok(self.board.clone())
+    }
+    /// On an active CUDA pass, preserve room for the unallocated part of
+    /// the enforced ceiling as well as all other published reservations.
+    #[cfg(feature = "native-encoder")]
+    pub(crate) fn monitor_cuda(
+        &mut self,
+        cancel: &CancellationScope,
+        reserved: impl FnOnce() -> Result<u32>,
+    ) -> Result<()> {
+        cancel.bail_if_cancelled()?;
+        game_check()?;
+        ensure!(self.native_stage.is_some(), "Missing native CUDA lease");
+        if self.last_check.elapsed() >= Duration::from_secs(4) {
+            let settings = Settings::default().for_backend(Backend::NativeCuda);
+            self.before_stage(settings, "active native pass", Some(reserved()?), cancel)?;
+        }
+        Ok(())
     }
     pub(crate) fn monitor(&mut self, cancel: &CancellationScope) -> Result<()> {
         cancel.bail_if_cancelled()?;
