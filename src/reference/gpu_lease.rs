@@ -1,0 +1,220 @@
+use super::process::hidden;
+use super::process::probe;
+use super::sample::Sample;
+use crate::sdk::Client;
+use crate::sdk::Exporter;
+use crate::sdk::GpuAdmission;
+use crate::sdk::Settings;
+use crate::sdk::Variant;
+use eyre::Result;
+use eyre::bail;
+use eyre::ensure;
+#[cfg(windows)]
+use std::io::Error;
+use std::process::Command;
+use std::thread;
+use std::time::Duration;
+use std::time::Instant;
+use teamy_cancellation::CancellationScope;
+#[cfg(windows)]
+use windows::Win32::Foundation::ERROR_FILE_NOT_FOUND;
+#[cfg(windows)]
+use windows::Win32::Foundation::HANDLE;
+#[cfg(windows)]
+use windows::Win32::Foundation::WAIT_ABANDONED;
+#[cfg(windows)]
+use windows::Win32::Foundation::WAIT_OBJECT_0;
+#[cfg(windows)]
+use windows::Win32::Foundation::WAIT_TIMEOUT;
+#[cfg(windows)]
+use windows::Win32::System::Registry::HKEY_CURRENT_USER;
+#[cfg(windows)]
+use windows::Win32::System::Registry::RRF_RT_REG_DWORD;
+#[cfg(windows)]
+use windows::Win32::System::Registry::RegGetValueW;
+#[cfg(windows)]
+use windows::Win32::System::Threading::CreateMutexW;
+#[cfg(windows)]
+use windows::Win32::System::Threading::ReleaseMutex;
+#[cfg(windows)]
+use windows::Win32::System::Threading::WaitForSingleObject;
+#[cfg(windows)]
+use windows::core::Owned;
+#[cfg(windows)]
+use windows::core::w;
+
+/// Ownership and release are thread-affine. Held across verification, warm idle and shutdown.
+pub(crate) struct GpuLease {
+    #[cfg(windows)]
+    mutex: Owned<HANDLE>,
+    client: Client,
+    abandoned: bool,
+    last_check: Instant,
+}
+
+#[cfg(windows)]
+pub(crate) fn game_check() -> Result<()> {
+    let mut id = 0_u32;
+    let mut size = 4_u32;
+    // SAFETY: A DWORD output buffer and its live size pointer are provided. No key is retained.
+    let status = unsafe {
+        RegGetValueW(
+            HKEY_CURRENT_USER,
+            w!("Software\\Valve\\Steam"),
+            w!("RunningAppID"),
+            RRF_RT_REG_DWORD,
+            None,
+            Some((&raw mut id).cast()),
+            Some(&raw mut size),
+        )
+    };
+    if status != ERROR_FILE_NOT_FOUND {
+        status.ok()?;
+    }
+    ensure!(
+        id == 0,
+        "A Steam app is running. Mesh has deferred generation"
+    );
+    ensure!(
+        !super::foreground::game_window(),
+        "Game window active. Mesh has deferred generation"
+    );
+    Ok(())
+}
+#[cfg(not(windows))]
+pub(crate) fn game_check() -> Result<()> {
+    bail!("The guarded GPU workflow requires Windows and rootless Podman WSL")
+}
+
+pub(crate) fn assess_gpu(
+    client: &Client,
+    variant: Variant,
+    exporter: Exporter,
+    cancel: &CancellationScope,
+) -> Result<GpuAdmission> {
+    cancel.bail_if_cancelled()?;
+    let mut report = sample(cancel)?.budget(variant, exporter, None, client.pending_gpu_mib()?)?;
+    // The advisory check never holds the device across slow driver queries.
+    let availability = game_check().and_then(|()| {
+        let lease = GpuLease::claim(client)?;
+        ensure!(
+            !lease.abandoned,
+            "The preceding GPU owner exited unexpectedly. Recheck admission"
+        );
+        Ok(())
+    });
+    if let Err(error) = availability {
+        report.eligible = false;
+        report.reason = Some(report.reason.map_or_else(
+            || format!("{error:#}"),
+            |memory| format!("{error:#}. {memory}"),
+        ));
+    }
+    Ok(report)
+}
+
+fn sample(cancel: &CancellationScope) -> Result<Sample> {
+    let mut command = Command::new("nvidia-smi");
+    command.args([
+        "-i",
+        "0",
+        "--query-gpu=memory.free,memory.total,utilization.gpu",
+        "--format=csv,noheader,nounits",
+    ]);
+    probe(hidden(&mut command), cancel, Duration::from_secs(8))?.parse()
+}
+
+impl GpuLease {
+    #[cfg(windows)]
+    fn claim(client: &Client) -> Result<Self> {
+        // SAFETY: No security descriptor is supplied and the wide mutex name is static.
+        let raw = unsafe { CreateMutexW(None, false, w!("Local\\TeamyInferenceBenchmarkGpu0"))? };
+        // SAFETY: CreateMutexW returned one owned kernel handle.
+        let mutex = unsafe { Owned::new(raw) };
+        // SAFETY: The handle stays live throughout this non-blocking acquisition.
+        let abandoned = match unsafe { WaitForSingleObject(*mutex, 0) } {
+            WAIT_OBJECT_0 => false,
+            WAIT_ABANDONED => {
+                tracing::warn!(
+                    "Previous inference owner exited unexpectedly. Rechecking GPU state"
+                );
+                true
+            }
+            WAIT_TIMEOUT => {
+                bail!("Another Teamy inference workload owns GPU 0");
+            }
+            _ => {
+                return Err(Error::last_os_error().into());
+            }
+        };
+        Ok(Self {
+            client: client.clone(),
+            abandoned,
+            mutex,
+            last_check: Instant::now(),
+        })
+    }
+    #[cfg(not(windows))]
+    fn claim(_: &Client) -> Result<Self> {
+        bail!("Mesh GPU requires the Windows guard")
+    }
+
+    pub(crate) fn acquire(
+        client: &Client,
+        settings: Settings,
+        cancel: &CancellationScope,
+    ) -> Result<Self> {
+        let mut lease = Self::claim(client)?;
+        for i in 0..3 {
+            if i > 0 {
+                for _ in 0..10 {
+                    cancel.bail_if_cancelled()?;
+                    thread::sleep(Duration::from_millis(100));
+                }
+            }
+            lease.before_stage(settings, "cold launch", None, cancel)?;
+        }
+        lease.last_check = Instant::now();
+        Ok(lease)
+    }
+    pub(crate) fn before_stage(
+        &mut self,
+        settings: Settings,
+        stage: &str,
+        resident_mib: Option<u32>,
+        cancel: &CancellationScope,
+    ) -> Result<()> {
+        cancel.bail_if_cancelled()?;
+        game_check()?;
+        let reading = sample(cancel)?;
+        reading
+            .budget(
+                settings.variant,
+                settings.exporter,
+                resident_mib,
+                self.client.pending_gpu_mib()?,
+            )?
+            .require(stage)?;
+        game_check()?;
+        self.last_check = Instant::now();
+        Ok(())
+    }
+    pub(crate) fn monitor(&mut self, cancel: &CancellationScope) -> Result<()> {
+        cancel.bail_if_cancelled()?;
+        game_check()?;
+        if self.last_check.elapsed() >= Duration::from_secs(4) {
+            sample(cancel)?.reserve(self.client.pending_gpu_mib()?)?;
+            self.last_check = Instant::now();
+        }
+        Ok(())
+    }
+}
+#[cfg(windows)]
+impl Drop for GpuLease {
+    fn drop(&mut self) {
+        // SAFETY: Acquisition and drop run on the same thread, exactly once on success.
+        if let Err(error) = unsafe { ReleaseMutex(*self.mutex) } {
+            tracing::error!(%error,"GPU mutex release failed");
+        }
+    }
+}

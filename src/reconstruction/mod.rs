@@ -1,0 +1,25 @@
+//! Native surface reconstruction and embedded GLB export.
+mod assembly_input;
+mod assembly_report;
+mod assembly_request;
+mod atlas;
+mod bake;
+mod chart;
+mod extraction;
+mod field;
+mod frame;
+mod glb;
+mod incidence;
+mod material;
+mod nearest;
+mod node;
+mod packing;
+mod projection;
+mod quadric;
+mod reduction;
+mod refinement;
+mod source;
+mod surface;
+pub use assembly_input::AssemblyInput;
+pub use assembly_report::AssemblyReport;
+pub use assembly_request::AssemblyRequest;

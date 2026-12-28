@@ -1,0 +1,100 @@
+use super::Backend;
+use super::JobCheckpoint;
+use super::JobError;
+use super::JobId;
+use super::JobResult;
+use super::JobSpec;
+use super::JobState;
+use super::JobVolume;
+use super::Progress;
+use super::Settings;
+use super::Task;
+use facet::Facet;
+use std::time::Duration;
+
+/// Durable job record with Teamy AI provider v1 counters at the top level.
+#[derive(Clone, Debug, Facet, PartialEq)]
+pub struct JobSnapshot {
+    pub version: u32,
+    pub provider: String,
+    pub id: JobId,
+    pub capability: Task,
+    pub model: String,
+    pub settings: Settings,
+    pub created_utc_ms: i64,
+    pub state: JobState,
+    pub stage: String,
+    pub elapsed_ms: u64,
+    pub bytes_processed: Option<u64>,
+    pub bytes_total: Option<u64>,
+    pub items_processed: Option<u64>,
+    pub items_total: Option<u64>,
+    pub bytes_per_second: Option<f64>,
+    pub items_per_second: Option<f64>,
+    pub eta_ms: Option<u64>,
+    pub progress: Progress,
+    /// The active backend and nested stage counters remain separate from whole-job totals.
+    #[facet(default)]
+    pub backend: Option<Backend>,
+    #[facet(default)]
+    pub stage_progress: Option<Progress>,
+    /// Acknowledged CPU checkpoint, retained across later stages and cancellation.
+    #[facet(default)]
+    pub last_checkpoint: Option<JobCheckpoint>,
+    /// Latest validated native grid. Never treated as an exported result.
+    #[facet(default)]
+    pub volume: Option<JobVolume>,
+    pub result: Option<JobResult>,
+    pub error: Option<JobError>,
+}
+impl JobSnapshot {
+    pub(crate) fn new(id: JobId, spec: &JobSpec, size: u64) -> Self {
+        Self {
+            version: 1,
+            provider: "teamy-mesh".to_owned(),
+            id,
+            capability: spec.task,
+            model: spec.task.model(&spec.settings).into(),
+            settings: spec.settings,
+            created_utc_ms: spec.created_utc_ms,
+            state: JobState::Queued,
+            stage: "queued".into(),
+            elapsed_ms: 0,
+            bytes_processed: Some(0),
+            bytes_total: Some(size),
+            items_processed: Some(0),
+            items_total: Some(1),
+            bytes_per_second: None,
+            items_per_second: None,
+            eta_ms: None,
+            progress: Progress::queued(size),
+            backend: None,
+            stage_progress: None,
+            last_checkpoint: None,
+            volume: None,
+            result: None,
+            error: None,
+        }
+    }
+    pub(crate) fn update(&mut self, p: Progress) {
+        self.stage.clone_from(&p.phase);
+        self.elapsed_ms = p.elapsed_ms;
+        self.bytes_processed = Some(p.bytes_done);
+        self.bytes_total = p.bytes_total;
+        self.items_processed = Some(p.items_done);
+        self.items_total = p.items_total;
+        self.bytes_per_second = p.bytes_per_second;
+        self.items_per_second = p.items_per_second;
+        self.eta_ms = p
+            .eta_seconds
+            .and_then(|v| Duration::try_from_secs_f64(v).ok())
+            .and_then(|d| u64::try_from(d.as_millis()).ok());
+        self.progress = p;
+    }
+    pub(crate) fn transition(&mut self, state: JobState, phase: &str, error: Option<JobError>) {
+        self.state = state;
+        phase.clone_into(&mut self.stage);
+        phase.clone_into(&mut self.progress.phase);
+        self.error = error;
+    }
+}

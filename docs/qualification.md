@@ -1,0 +1,133 @@
+# Mesh qualification
+
+Run these checks from the repository root in a dedicated PowerShell 7.4 process. Each comparison uses the synthetic tea caddy or explicitly constructed numeric fixtures. The source PNG has SHA-256 `5e4878890c8f9b8e0feb8d300a5e551957a9fae3ed68ad26a84aa0c283cb7fb9`. Local receipts, input data, model files and generated outputs are excluded from Git.
+
+## Studio, queue and assets
+
+```powershell
+.\check-all.ps1 -Headless -Archive -AllFeatures -Jobs 1
+.\scripts\Test-FlowChain.ps1
+.\scripts\Test-Windows.ps1 -Admission
+```
+
+Windows checks cover the default library, CLI and integration tests, and the optional native feature set. Some tests run in both configurations. The default suite covers asynchronous worker control, CLI discovery, malformed GLBs, input preparation, reconstruction, worker admission, output conflicts and cancellation. The native set also checks attention, positions, resume validation, spatial neighborhoods and streaming across convolution tiles.
+
+The standard virtual studio test produced 16 captures across five window sizes. The optional admission check produced a seventeenth frame with the selected GPU estimate and verified that no generation worker started. With `-VolumeRun` set to the completed caddy test ID, the same test saved three additional frames. The 32³ view showed 3,269 occupied cells, and the 64³ view showed 13,422. Back and forward restored the correct GLB or verified grid, and a grid-only export was rejected. The standalone launcher also opened a private headless 20,000-triangle demo, saved a 1320 × 840 screenshot, closed and exited successfully. The sizes in points were 1320 × 840, 1280 × 800, 960 × 640, 720 × 560 and 480 × 360. The smaller windows used 125%, 150% and 200% scale, respectively. Inspected the textured viewport, topology, tabs, settings, source and in-progress states for clipped content. The screenshots use the application's egui paint commands and a software rasterizer. A separate no-paint test sends Show, Resize, Hide and Close through the window command channel and asserts the commands returned by eframe’s hidden logic pass. It creates no OS window. Foreground native dialogs, display migration and physical input remain manual checks.
+
+`Test-Reference.ps1` compared all 36 previous GLBs to the archived mesh reports. Twenty passed all checks and 16 had known review flags. No reports disagreed. The largest absolute signed volume difference was 1.11 × 10⁻⁹. Re-rendering 18 corresponding views yielded silhouette intersection over union (IoU) of 1.0000000 and worst mean absolute RGB error of 0.000952 on a 0–255 scale. Each view uses the same camera and background as the archived image.
+
+```powershell
+$mesh = .\scripts\Get-MeshDebugBinary.ps1
+$qualify = .\scripts\Get-MeshDebugBinary.ps1 -Name qualify_views
+$cache = '..\teamy-docs\.scratch\trellis'
+$ErrorActionPreference = 'Stop'
+$PSNativeCommandUseErrorActionPreference = $true
+foreach ($group in 'turbo-hybrid-02','turbo-native-03','stock-native-01','stock-hybrid-01','turbo-32-01','stock-32-01') {
+    & $qualify $mesh "$cache\$group\run-04"
+}
+```
+
+## Native model stages
+
+Use an already running, rootless WSL Podman connection with the local pinned image and verified licensed files described in [the reference procedure](native.md). The suite uses one CPU thread, no GPU device and no container networking. It writes four new directories under `.scratch` sharing one run ID. Do not run several model tests concurrently.
+
+```powershell
+$connection = Read-Host 'Name of the running rootless connection'
+.\scripts\Test-Schedule.ps1 -ReferenceMachine $connection
+.\scripts\Test-Numerics.ps1 -ReferenceMachine $connection
+```
+
+The schedule test needs no model files. Against the isolated PyTorch 2.11.0 CPU scheduler, all 32 Turbo and 48 stock float32 sigma pairs, effective seeds and guidance values matched. Segmenting the pinned Euler integrator into separate steps gave the same output bytes as a continuous pass on a nonuniform synthetic tensor. These results cover the schedule. Model predictions are checked separately.
+
+The numerical suite calls `Test-Conditioning.ps1`, `Test-Structure.ps1`, `Test-SparseFlows.ps1`, the native `model sample` and `model decode` commands, and the isolated `Invoke-MeshCpuProbe.ps1`. Independent comparisons enforce thresholds in `Compare-Flow.ps1` and `Compare-Sparse.ps1`. Decoder checks require matching discrete outputs. The following measurements came from Windows x64 CPU runs of these stages with float32 arithmetic. RMSE is root mean squared error. Peak is maximum absolute error.
+
+| Compared output | Values | RMSE | Peak |
+| --- | ---: | ---: | ---: |
+| DINOv3, 512 | 1,053,696 | 3.268e-7 | 1.097e-5 |
+| DINOv3, 1024 | 4,199,424 | 4.753e-7 | 1.857e-5 |
+| Structure Euler step 1, including padding | 131,072 | 3.468e-8 | 4.768e-7 |
+| Dense structure decoder logits | 262,144 | 8.908e-5 | 5.875e-4 |
+| Coarse shape Euler step 1 | 1,408 | 6.059e-7 | 4.619e-6 |
+| Fine shape Euler step 1 | 1,408 | 3.618e-7 | 1.669e-6 |
+| Texture Euler step 1 | 1,408 | 4.518e-8 | 2.384e-7 |
+| Sparse surface positions | 5,757 | 2.003e-9 | 5.960e-8 |
+| Sparse material channels | 11,514 | 8.440e-8 | 4.172e-7 |
+
+The 512 and 1024 prepared RGB buffers matched the isolated Pillow outputs exactly. Each DINO token comparison had cosine similarity above 0.999999999999. DINO took 9.458 and 66.383 seconds in that run. Only eight structure channels carry signal. Their first-step RMSE was 6.626e-8. The dense decoder's independent fixture matched all 32,768 occupancy decisions. Using bfloat16 arithmetic in a separate experiment changed one decision.
+
+The sparse probes use an asymmetric 44-cell fixture with disconnected regions, real model parameters and caddy conditioning. Surface cell counts were 44 → 294 → 613 → 754 → 1,919. The 64³ mask, four subdivision levels and indices of all 1,758 triangles matched byte for byte. The final streaming change reproduced both floating-point buffers from the preceding native implementation exactly.
+
+For a longer standalone check, [run the stage graph](native.md#inspectable-execution). Resuming the 12-step structure pass from the first completed step yielded final latent SHA-256 `4ac7b88b75bc2814f4160acd4d89d826dbd0e0e229117ae70e88fcf144a6ea7f`. The native caddy mask contained 3,269 cells. The archived Turbo Hybrid GPU result contained 3,280. Different arithmetic, backend and export algorithms preclude a claim of bitwise or lossless end-to-end equivalence.
+
+## Native mesh exporter
+
+Rebaking an existing 20,000-triangle GLB tests reconstruction, reduction, material projection and export in isolation. This test starts with an already generated mesh.
+
+```powershell
+$source = "$cache\turbo-hybrid-02\run-04"
+$copy = ".scratch\rebake-$([guid]::NewGuid().ToString('N')).glb"
+& $mesh model assemble --glb "$source\model.glb" --output $copy --triangles 20000 --texture 1024 --remesh 128
+& $mesh inspect --glb $copy
+& $qualify $mesh $source $copy
+```
+
+The Rust exporter extracted 342,676 triangles and reduced them to 20,000 in 123 charts. The complete rebake took 4.853 seconds in the measured debug run. It produced 10,002 welded vertices, one component, Euler characteristic 2, two embedded maps and no audit flags.
+
+| View | Silhouette IoU | Mean absolute RGB error, 0–255 |
+| --- | ---: | ---: |
+| Front | 0.9990772 | 1.258534 |
+| Side | 0.9992228 | 1.045514 |
+| Rear | 0.9992067 | 0.952073 |
+
+## Whole jobs
+
+```powershell
+.\scripts\Test-NativeWorker.ps1 -Mode Cancel
+.\scripts\Test-NativeWorker.ps1 -Mode Resume
+$case = [guid]::NewGuid().ToString('N')
+.\scripts\Test-NativeWorker.ps1 -Mode Complete -Run $case -KeepProbeOutputs
+.\scripts\Test-Windows.ps1 -Admission -VolumeRun $case
+```
+
+The first command starts a private worker, opens a headless studio and cancels during the first DINO transformer. The worker reached `cancelled` with no result, no output directory and no live numerical scratch. The Resume test cancels during structure step two, stops the private CPU worker and starts a new one. It checks that an explicit retry begins with 570 remaining blocks and keeps the digest of the first committed step. The Complete command allows up to 16 hours. It checks a cold Turbo seed 42 run, digest and GLB read-back, a second export with the resident decoded result, screenshots, idle release and shutdown. The optional `-KeepProbeOutputs` retains the 32 committed Euler steps, image conditioning, occupancy masks and sparse decoder outputs for comparisons. Omit it for a routine smoke test.
+
+To check the first Turbo step for each sparse stage and the full-resolution decoder outputs, use the same case ID and the rootless connection selected earlier. Only inputs matching [the synthetic caddy manifest](../reference/caddy.json) can be mounted. A different backend or a changed occupancy decision can legitimately produce another digest. Investigate such differences before accepting new baseline values.
+
+```powershell
+.\scripts\Test-CaddyFlows.ps1 -WorkerRun $case -ReferenceMachine $connection
+.\scripts\Test-Structure.ps1 -Run $case -CaddyRun $case -ReferenceMachine $connection
+.\scripts\Test-CaddyDecoders.ps1 -WorkerRun $case -ReferenceMachine $connection
+```
+
+The full decoder check runs the coarse cascade and the detailed shape and material pair separately. Use `-Groups cascade` or `-Groups detail` to rerun just one group. The reference receives individual read-only input files, with hashes checked on the host and in the container. It loads no GPU device. The report records all file-level differences before applying the same thresholds as the small fixture.
+
+## Comparing complete sampling schedules
+
+Run the following sequence to check error accumulation beyond the first Euler step. It uses the native worker outputs saved with `-KeepProbeOutputs`. The first command requests one structure step. The second rechecks that packet, reloads its exact float32 result, completes the structure schedule and then checks all three sparse schedules. Use one running rootless connection and allow several hours.
+
+```powershell
+$schedule = [guid]::NewGuid().ToString('N')
+$check = @{WorkerRun=$case;Run=$schedule;ReferenceMachine=$connection}
+.\scripts\Test-CaddySchedule.ps1 @check -Stages structure -Through 1
+.\scripts\Test-CaddySchedule.ps1 @check -Resume
+```
+
+After an interruption, repeat the last command with the same IDs. The reference keeps one network in the container for each stage. It starts each stage from freshly seeded noise and uses its own previous prediction within that stage. It receives the same caddy conditioning, masks and shape context as the corresponding native network. This isolates numerical drift within each network. It does not measure an independent end-to-end Python generation.
+
+The [pinned Euler implementation](https://github.com/Comfy-Org/ComfyUI/blob/03d670becbc2b198c19a150d436eeea2b853e2a0/comfy/k_diffusion/sampling.py#L169-L190) has no per-step history beyond the sample and sigma pair when churn is zero. The probe saves an output after each interval. A packet links to its predecessor by SHA-256 and records its conditioning, mask, shape, seed, weights, actual sigmas, guidance and PyTorch version. The host rejects a damaged or noncontiguous chain. The container verifies its restart input again. The format test uses synthetic byte arrays to exercise truncation, corruption, out-of-order records and restart.
+
+A per-step report under `.scratch/caddy-schedule-<run>/<stage>` records the sample digest and errors against its matched native result. The check requires identical float32 sigma pairs and guidance. Both full and active-channel RMSE must be at most 0.00002 and the maximum absolute error at most 0.0005. Failed numerical comparisons remain in the report and fail the command. Each reference packet stays local.
+
+## Isolated GPU worker
+
+The reference test is opt-in. Run it separately from CPU inference on a quiet host with the already running rootless connection and sufficient memory. It first checks the shared reservation and current free memory. The worker takes a fresh lease and makes its own checks before creating a GPU session. This test never stops another owner. With `-Runs 4` the same worker must produce one cold and three warm Turbo Hybrid runs with the pinned seed 42, remesh 128, 20,000 triangles and 1024 px maps.
+
+```powershell
+.\scripts\Test-ReferenceWorker.ps1 -ReferenceMachine $connection -Runs 4
+```
+
+Look under `.scratch/reference-worker-<run>` for the admission snapshot, job reports and verified GLBs. The test checks owner reuse, timestamps, digests, embedded maps, allocator measurements and final shutdown. A topology warning is reported for review. The generator wall clock and the enclosing job clock have different boundaries. Inspect both before comparing timings. The allocator records are per-process and do not describe total device usage.
+
+## Historical GPU evidence
+
+The historical Python GPU timings of 24.96 seconds for Turbo Hybrid and 37.22 seconds for stock are from [Teamy Docs](../../teamy-docs/src/trellis-2.md). The historical peak was 18,245 MiB. These observations do not measure this Rust application. The current isolated GPU worker requires a fresh safety-qualified run before attributing GPU throughput to Mesh.

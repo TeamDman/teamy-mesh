@@ -1,0 +1,38 @@
+{
+  "shape": {
+    "repo": "Comfy-Org/TRELLIS.2",
+    "revision": "430a9d09b2416687018c8fe8edced2ad4858a439",
+    "path": "vae/trellis_2_shape_vae_bf16.safetensors",
+    "size": 1095844024,
+    "sha256": "de0cb4949a76c59ee5c091a995a69bcc8c51d5aeda939f0c641a50d2a72341f4"
+  },
+  "texture": {
+    "repo": "Comfy-Org/TRELLIS.2",
+    "revision": "430a9d09b2416687018c8fe8edced2ad4858a439",
+    "path": "vae/trellis_2_texture_vae_bf16.safetensors",
+    "size": 948461364,
+    "sha256": "714e5ebf094a610e12a8e3b5175c18a62f37f6ea4218acb6073644456b73ab0e"
+  },
+  "turbo": {
+    "repo": "voyager-so/TRELLIS.2-Turbo",
+    "revision": "8e7a565b9d7f931e77b329bf21daf916c1763485",
+    "path": "comfyui/trellis_2_turbo_bf16.safetensors",
+    "size": 10338297744,
+    "sha256": "99b455c4ce8a82e618db51b08a2d6d93a71888fe1fc4567b1925bc523a147a4a"
+  },
+  "stock": {
+    "repo": "Comfy-Org/TRELLIS.2",
+    "revision": "430a9d09b2416687018c8fe8edced2ad4858a439",
+    "path": "diffusion_models/trellis_2_bf16.safetensors",
+    "size": 10338297616,
+    "sha256": "bf8ebe29f2d73722ca8a17b7aa65ef07650eb26d04799ae600482058f96921b5"
+  },
+  "dino": {
+    "repo": "facebook/dinov3-vitl16-pretrain-lvd1689m",
+    "revision": "ea8dc2863c51be0a264bab82070e3e8836b02d51",
+    "path": "model.safetensors",
+    "size": 1212559808,
+    "sha256": "dcb2e45127cccbf1601e5f42fef165eea275c8e5213197e8dcf3f48822718179",
+    "local_only": true
+  }
+}

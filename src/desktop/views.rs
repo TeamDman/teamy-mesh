@@ -1,0 +1,405 @@
+use super::command::Command;
+use super::controls;
+use super::frame::Frame;
+use super::images::Images;
+use super::job_progress::elapsed;
+use super::pages;
+use super::picker::Picker;
+use super::theme::BG;
+use super::theme::ERR;
+use super::theme::LINE;
+use super::theme::MINT;
+use super::theme::MUTED;
+use super::theme::PANEL;
+use super::theme::TEXT;
+use super::theme::button;
+use super::theme::label;
+use super::theme::logo;
+use super::theme::muted;
+use super::theme::nav_arrow;
+use super::theme::primary;
+use super::viewport;
+use crate::asset::ExportPart;
+use crate::preview::Camera;
+use crate::sdk::Backend;
+use crate::studio::Action;
+use crate::studio::Page;
+use crate::studio::Resource;
+use eframe::egui::Align;
+use eframe::egui::Align2;
+use eframe::egui::Layout;
+use eframe::egui::Pos2;
+use eframe::egui::Rect;
+use eframe::egui::RichText;
+use eframe::egui::ScrollArea;
+use eframe::egui::Stroke;
+use eframe::egui::Ui;
+use eframe::egui::UiBuilder;
+use eframe::egui::Vec2;
+use eframe::egui::{self};
+
+pub(super) fn area(ui: &mut Ui, id: &str, r: Rect, horizontal: bool) -> Ui {
+    let layout = if horizontal {
+        Layout::left_to_right(Align::Center)
+    } else {
+        Layout::top_down(Align::Min)
+    };
+    let mut child = ui.new_child(UiBuilder::new().id_salt(id).max_rect(r).layout(layout));
+    child.set_clip_rect(r.intersect(ui.clip_rect()));
+    child
+}
+
+fn draw_header(
+    ui: &mut Ui,
+    header: Rect,
+    narrow: bool,
+    page: Page,
+    glb: bool,
+    cmds: &mut Vec<Command>,
+) {
+    let mut top = area(
+        ui,
+        "header",
+        header.shrink2(Vec2::new(if narrow { 8. } else { 17. }, 0.)),
+        true,
+    );
+    logo(&mut top);
+    top.label(
+        RichText::new(if narrow { "Mesh" } else { "Teamy Mesh" })
+            .size(18.)
+            .strong()
+            .color(TEXT),
+    );
+    if !narrow {
+        top.add_space(12.);
+    }
+    for (target, title) in [
+        (Page::Viewport, "Studio"),
+        (Page::Jobs, "Jobs"),
+        (Page::Setup, "Setup"),
+    ] {
+        let active = target == page
+            || target == Page::Viewport
+                && matches!(
+                    page,
+                    Page::Topology | Page::Textures | Page::Input | Page::Volume
+                );
+        if button(&mut top, title, active).clicked() {
+            cmds.push(Command::Edit(Action::Navigate(target)));
+        }
+    }
+    top.with_layout(Layout::right_to_left(Align::Center), |ui| {
+        if primary(
+            ui,
+            if narrow { "Export" } else { "Export GLB" },
+            if narrow { 62. } else { 100. },
+            glb,
+        )
+        .clicked()
+        {
+            cmds.push(Command::Pick(Picker::Save(ExportPart::Model)));
+        }
+        if button(ui, "Open GLB", false).clicked() {
+            cmds.push(Command::Pick(Picker::Glb));
+        }
+    });
+}
+
+fn tabs_bar(ui: &mut Ui, tabs: Rect, frame: &Frame, cmds: &mut Vec<Command>) {
+    let s = &frame.window.state.studio;
+    let tab = s.current();
+    let mut tabbar = area(ui, "tabs", tabs.shrink2(Vec2::new(10., 1.)), true);
+    tabbar.spacing_mut().item_spacing.x = 4.;
+    if nav_arrow(&mut tabbar, false, !tab.back.is_empty()).clicked() {
+        cmds.push(Command::Edit(Action::Back));
+    }
+    if nav_arrow(&mut tabbar, true, !tab.forward.is_empty()).clicked() {
+        cmds.push(Command::Edit(Action::Forward));
+    }
+    tabbar.separator();
+    if button(&mut tabbar, "+", false)
+        .on_hover_text("New model tab")
+        .clicked()
+    {
+        cmds.push(Command::Edit(Action::New));
+    }
+    ScrollArea::horizontal()
+        .id_salt("resources")
+        .auto_shrink([false, false])
+        .show(&mut tabbar, |ui| {
+            ui.horizontal_centered(|ui| {
+                for (i, t) in s.tabs.iter().enumerate() {
+                    let name = t.resource.title();
+                    let title = if name.chars().count() > 28 {
+                        format!("{}…", name.chars().take(26).collect::<String>())
+                    } else {
+                        name.clone()
+                    };
+                    let id = t.id.clone();
+                    ui.push_id(&id, |ui| {
+                        if button(ui, &title, s.active == i)
+                            .on_hover_text(&name)
+                            .clicked()
+                        {
+                            cmds.push(Command::Edit(Action::Select(id.clone())));
+                        }
+                        if ui.small_button("×").on_hover_text("Close tab").clicked() {
+                            cmds.push(Command::Edit(Action::CloseTab(id.clone())));
+                        }
+                    });
+                }
+            });
+        });
+    ui.painter()
+        .hline(tabs.x_range(), tabs.bottom() - 1., Stroke::new(1., LINE));
+}
+
+fn status_bar(ui: &mut Ui, status: Rect, frame: &Frame, narrow: bool) {
+    let state = &frame.window.state;
+    let tab = state.studio.current();
+    let page = tab.page;
+    let status_text = if let Some(msg) = &state.notice {
+        msg.clone()
+    } else if let Some(j) = tab
+        .resource
+        .job
+        .as_ref()
+        .and_then(|id| state.jobs.iter().find(|job| job.id == *id))
+    {
+        format!(
+            "{}   ·   {}   ·   {}",
+            j.state.name(),
+            j.stage,
+            elapsed(j.elapsed_ms)
+        )
+    } else if page == Page::Setup {
+        "Keep Podman offline during inference".to_owned()
+    } else if page == Page::Jobs {
+        "Open a job ID to inspect a revision".to_owned()
+    } else if page == Page::Textures {
+        "Export the original embedded PNGs".to_owned()
+    } else if page == Page::Topology {
+        "Counts account for welded UV seams".to_owned()
+    } else if page == Page::Input && narrow {
+        "Scroll for generation and output settings".to_owned()
+    } else if frame.model.is_none() {
+        if frame.input.is_some() {
+            "Image ready for generation".to_owned()
+        } else {
+            "Open a PNG or textured GLB".to_owned()
+        }
+    } else if !narrow {
+        "Drag to orbit     Right-drag to pan     Scroll to zoom     Double-click to fit".to_owned()
+    } else {
+        "Drag to orbit    Scroll to zoom".to_owned()
+    };
+    let backend = if state.worker.stopping && state.worker.running {
+        "Worker busy"
+    } else if state.worker.running {
+        if state.worker.reason.is_some() {
+            if state.worker.backend == Backend::NativeCpu {
+                "CPU deferred"
+            } else {
+                "GPU deferred"
+            }
+        } else if state.worker.active.is_some() {
+            if state.worker.backend == Backend::NativeCpu {
+                "CPU busy"
+            } else {
+                "Worker busy"
+            }
+        } else if !state.generation_ready() {
+            "Inspect only"
+        } else if state.worker.backend == Backend::NativeCpu {
+            if state.worker.loaded.is_some() {
+                "CPU loaded"
+            } else {
+                "CPU ready"
+            }
+        } else if state.worker.loaded.is_some() {
+            "Model loaded"
+        } else {
+            "Worker ready"
+        }
+    } else {
+        "Worker stopped"
+    };
+    let color = if state.worker.running { MINT } else { MUTED };
+    ui.painter()
+        .circle_filled(status.left_center() + Vec2::new(15., 0.), 3.5, color);
+    label(
+        ui,
+        status.left_center() + Vec2::new(26., 0.),
+        Align2::LEFT_CENTER,
+        backend,
+        12.,
+        color,
+    );
+    let mut status_ui = area(
+        ui,
+        "status",
+        Rect::from_min_max(
+            status.min + Vec2::new(148., 0.),
+            status.max - Vec2::new(12., 0.),
+        ),
+        true,
+    );
+    status_ui
+        .add(egui::Label::new(muted(&status_text)).truncate())
+        .on_hover_text(status_text);
+}
+
+fn work_area(
+    ui: &mut Ui,
+    body: Rect,
+    frame: &Frame,
+    images: &Images,
+    camera: Camera,
+    cmds: &mut Vec<Command>,
+) {
+    let rect = ui.max_rect();
+    let page = frame.window.state.studio.current().page;
+    let height = rect.height();
+    let narrow = rect.width() < 790.;
+    if page == Page::Jobs || page == Page::Setup {
+        pages::workspace(ui, body, frame, cmds);
+    } else {
+        let mut work = body;
+        if !narrow {
+            let side = if rect.width() > 1150. { 300. } else { 268. };
+            let controls_rect = Rect::from_min_size(body.min, Vec2::new(side, body.height()));
+            controls::draw(ui, controls_rect, frame, images, cmds);
+            work.min.x += side;
+        }
+        let nav = Rect::from_min_size(
+            work.min,
+            Vec2::new(work.width(), if height < 500. { 36. } else { 46. }),
+        );
+        let mut nav_ui = area(ui, "sections", nav.shrink2(Vec2::new(10., 0.)), true);
+        nav_ui.spacing_mut().item_spacing.x = 4.;
+        if narrow && button(&mut nav_ui, "Input", page == Page::Input).clicked() {
+            cmds.push(Command::Edit(Action::Navigate(Page::Input)));
+        }
+        let resource = &frame.window.state.studio.current().resource;
+        let volume = frame.window.state.volume().or(frame.window.volume.as_ref());
+        for target in [Page::Viewport, Page::Volume, Page::Topology, Page::Textures] {
+            if target == Page::Volume
+                && volume.is_none()
+                && resource.volume.is_none()
+                && page != target
+            {
+                continue;
+            }
+            let active =
+                target == page || page == Page::Input && !narrow && target == Page::Viewport;
+            let name = if target == Page::Viewport
+                && volume.is_some()
+                && resource.job.is_some()
+                && resource.glb.is_none()
+            {
+                "Progress"
+            } else {
+                target.label()
+            };
+            if button(&mut nav_ui, name, active).clicked() {
+                cmds.push(Command::Edit(Action::Navigate(target)));
+            }
+        }
+        if nav_ui.available_width() > 130. {
+            nav_ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                let note = frame.window.inspection.as_ref().map_or_else(
+                    || {
+                        volume
+                            .map_or_else(|| "No mesh".into(), |grid| format!("{}³ grid", grid.side))
+                    },
+                    |report| format!("{} triangles", report.triangles),
+                );
+                ui.label(muted(note));
+            });
+        }
+        work.min.y = nav.bottom();
+        work = work.shrink2(Vec2::new(10., 5.));
+        match page {
+            Page::Input if narrow => controls::draw(ui, work, frame, images, cmds),
+            Page::Topology | Page::Textures => pages::inspect(ui, work, frame, images, cmds),
+            _ => viewport::draw(ui, work, frame, images, camera, cmds),
+        }
+    }
+}
+
+pub(super) fn draw(
+    ui: &mut Ui,
+    frame: &Frame,
+    images: &Images,
+    camera: Camera,
+    issue: Option<&str>,
+) -> Vec<Command> {
+    let mut cmds = Vec::new();
+    let rect = ui.max_rect();
+    let narrow = rect.width() < 790.;
+    let height = rect.height();
+    let state = &frame.window.state;
+    let s = &state.studio;
+    let tab = s.current();
+    let page = tab.page;
+    let glb = tab.resource.glb.is_some() && frame.window.inspection.is_some();
+    let (header_height, tabs_height, status_height) = if height < 500. {
+        (40., 32., 24.)
+    } else {
+        (52., 40., 30.)
+    };
+    let band = |y: f32, h: f32| {
+        Rect::from_min_size(rect.min + Vec2::new(0., y), Vec2::new(rect.width(), h))
+    };
+    let header = band(0., header_height);
+    let tabs = band(header_height, tabs_height);
+    let status = band(height - status_height, status_height);
+    let message = issue.or(frame.window.error.as_deref());
+    let warning = message.map(|_| band(height - status_height - 34., 34.));
+    let body = Rect::from_min_max(
+        tabs.left_bottom(),
+        Pos2::new(rect.right(), warning.map_or(status.top(), |w| w.top())),
+    );
+    ui.painter().rect_filled(rect, 0, BG);
+    ui.painter().rect_filled(header, 0, PANEL);
+    ui.painter().rect_filled(status, 0, PANEL);
+    draw_header(ui, header, narrow, page, glb, &mut cmds);
+    tabs_bar(ui, tabs, frame, &mut cmds);
+    if let Some(text) = message
+        && let Some(w) = warning
+    {
+        ui.painter()
+            .rect_filled(w, 0, egui::Color32::from_rgb(64, 34, 42));
+        let mut line = area(ui, "problem", w.shrink2(Vec2::new(12., 0.)), true);
+        line.add(egui::Label::new(RichText::new(text).size(13.).color(ERR)).truncate())
+            .on_hover_text(text);
+    }
+    status_bar(ui, status, frame, narrow);
+    work_area(ui, body, frame, images, camera, &mut cmds);
+    ui.input(|i| {
+        for file in &i.raw.dropped_files {
+            let path = file.path().to_path_buf();
+            let action = if path
+                .extension()
+                .is_some_and(|e| e.eq_ignore_ascii_case("glb"))
+            {
+                Action::Open(Resource {
+                    glb: Some(path),
+                    ..Resource::default()
+                })
+            } else if path
+                .extension()
+                .is_some_and(|e| e.eq_ignore_ascii_case("u8"))
+            {
+                Action::Open(Resource {
+                    volume: Some(path),
+                    ..Resource::default()
+                })
+            } else {
+                Action::Image(path)
+            };
+            cmds.push(Command::Edit(action));
+        }
+    });
+    cmds
+}

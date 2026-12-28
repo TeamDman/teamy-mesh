@@ -1,0 +1,11 @@
+mod window_cli;
+pub use window_cli::WindowArgs;
+pub mod capture;
+pub mod close;
+pub mod hide;
+pub mod list;
+pub mod open;
+pub mod resize;
+pub mod show;
+pub mod snapshot;
+mod window_command;

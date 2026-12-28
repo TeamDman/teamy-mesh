@@ -1,0 +1,17 @@
+{
+  "source": "5e4878890c8f9b8e0feb8d300a5e551957a9fae3ed68ad26a84aa0c283cb7fb9",
+  "conditioning512": "1e7428bf600e5d152f8aa7069204224fe4933fd069424e98d126f1c2697e1e69",
+  "conditioning1024": "77921655848f84e42dc950fbbd0ed26e0a17d57a2648cee41708863b324eb39b",
+  "structure": "4ac7b88b75bc2814f4160acd4d89d826dbd0e0e229117ae70e88fcf144a6ea7f",
+  "grid32": {
+    "count": 3269,
+    "sha256": "a1b54fe9aadc03f7bf60cc3bd5b017e929f8dc04703a0670b606372b8a64442f"
+  },
+  "coarse": "b8d0f5f552f9fe6c9b49ece0951bbcea30b21cfab6eae37f947e058e7c74787c",
+  "grid64": {
+    "count": 13422,
+    "sha256": "2f78a0f1951fba3c91b3729e57af0077c0b98f0b5b725fe36ae53d42bf145a42"
+  },
+  "shape": "289a39b1c10c967abaee073d9c7240448b8eb2f5a07bfd2c556a5e3ec2b6fdba",
+  "texture": null
+}

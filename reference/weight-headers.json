@@ -1,0 +1,22 @@
+{
+  "dino": {
+    "bytes": 41400,
+    "sha256": "ffc77b4e254a1d950b97726ecf41bcfa41e64b7e550f1a83ab579bbcd73ef090"
+  },
+  "turbo": {
+    "bytes": 317112,
+    "sha256": "bfd60ed446ddbf1371569666637ce9c315257d530440a0b0c336994e66ba6646"
+  },
+  "stock": {
+    "bytes": 316984,
+    "sha256": "50e73eea11e107ca941437365b7080b6b9c3695d1b0e21d32ed380a9789bc5c3"
+  },
+  "shape": {
+    "bytes": 38688,
+    "sha256": "5c0b20d95940398c59a22538c4395c41fc8f703d3cbf2e58383f8b4fe360c90c"
+  },
+  "texture": {
+    "bytes": 29344,
+    "sha256": "dd390a32204488f72d741a1c6039b3f38b15e3ec71dc3ae198746eed777ec8ed"
+  }
+}

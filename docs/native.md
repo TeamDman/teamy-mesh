@@ -1,0 +1,128 @@
+# Native generation and the isolated reference
+
+## Ownership
+
+The standard program owns the studio and lightweight SDK. The optional `teamy-mesh-native` binary links the Rust `tch` bindings to the locally supplied LibTorch 2.11.0 ABI. The latter uses the same CLI, profile and queue implementation. `worker start --backend native-cpu` launches that sibling with CUDA hidden, single-thread numerical libraries and Windows idle priority. Do not load a second model in the studio or client.
+
+A worker holds `worker.lock` throughout its lifetime. A second lease protects model access, including direct numerical commands. Exactly one resident pipeline can use a profile, and its stages load lazily. The shape decoder serves the coarse cascade and the final surface. The four independent flow prefixes share a pinned checkpoint identity. A variant change drops the preceding pipeline. Normal job scratch is private and short-lived. The application does not cache arbitrary input folders or search for unclaimed model outputs.
+
+The most recent complete native surface and materials stay available while the model is resident. The cache key includes selected source bytes, variant and seed. Generation resolution is fixed at 1024. A different triangle target, remesh grid or atlas size can reuse the same decode. Mesh verifies the receipt identities and payload digests before assembling a revision. If a new prediction fails, the previous pair remains available only if its receipts and files still validate. If an export finds a damaged pair, the worker discards that pair, retains healthy model weights and requests an explicit retry. It never silently restarts prediction on a damaged cache. `warm` indicates a resident matching model. `reused_decode` means the prediction itself was skipped. Compare timings within the same category.
+
+The worker checks Steam and foreground game activity before admission and during CPU generation. Cold CPU generation requires 21 GiB available RAM on Windows. A fully loaded pipeline or an export-only revision needs 8 GiB. A partially loaded worker can reuse a matching decoded result. New predictions on a partial pipeline go through cold admission because completed retries may have skipped entire networks. These are admission checks. Later memory pressure can still affect an accepted request. Stop and cancellation propagate through `teamy-cancellation`. Work checks cancellation at loading chunks, transformer blocks, attention tiles, sparse operations, grid passes, simplification and baking. A LibTorch call already in progress must return before the next checkpoint. Idle release, cancellation and stop reclaim resident CPU data. An abrupt process kill can strand private temporary folders. No unattended cleanup of unidentified files is attempted.
+
+## Inputs and provenance
+
+[The file manifest](../reference/weights.json) records all five repositories, revisions, byte lengths and SHA-256 digests. [The header manifest](../reference/weight-headers.json) records the expected layouts. Use existing, individually authorized files. DINOv3 is licensed separately. Storage paths are local. No command in the generation workflow fetches weights, installs drivers or starts Podman.
+
+```powershell
+$mesh = .\scripts\Get-MeshDebugBinary.ps1
+& $mesh config show
+& $mesh config validate --variant turbo
+& $mesh model inspect --role dino --verify
+& $mesh model inspect --role turbo --verify
+& $mesh model schedule --variant turbo --seed 42
+```
+
+`config validate` is a lightweight file check. `model inspect --verify` streams the entire selected file. Native loading checks the selected tensor metadata and the complete file digest. Supply local roles `dino`, `shape`, `texture` and the selected `turbo` or `stock` variant. Neither an all-zero checkpoint nor a substitute encoder is used if a file is missing.
+
+The numerical baseline is the existing [Teamy Docs procedure](../../teamy-docs/src/trellis-2.md) and its local example. Upstream code references are pinned to the versions used for the comparison.
+
+- [ComfyUI TRELLIS.2 model](https://github.com/Comfy-Org/ComfyUI/blob/03d670becbc2b198c19a150d436eeea2b853e2a0/comfy/ldm/trellis2/model.py) and [sparse VAE](https://github.com/Comfy-Org/ComfyUI/blob/03d670becbc2b198c19a150d436eeea2b853e2a0/comfy/ldm/trellis2/vae.py)
+- [ComfyUI model sampling](https://github.com/Comfy-Org/ComfyUI/blob/03d670becbc2b198c19a150d436eeea2b853e2a0/comfy/model_sampling.py) and [schedulers](https://github.com/Comfy-Org/ComfyUI/blob/03d670becbc2b198c19a150d436eeea2b853e2a0/comfy/samplers.py)
+- [Voyager TRELLIS integration](https://github.com/voyager-so/comfyui-voyager-trellis/tree/777b5b0ce3d7ca2027578e5c3d67761721c46159)
+
+## Stage graph
+
+The Rust path uses float32 operator arithmetic. DINO parameters pass through float16 to match reference storage. Diffusion and decoder files store bfloat16 parameters. The optional bfloat16 test mode is slow on this CPU and can flip occupancy thresholds. The resident worker uses float32.
+
+| Stage | Inputs and operation | Output |
+| --- | --- | --- |
+| Prepare | Transparent object, alpha crop, square framing and resize at 512 and 1024 | RGB pixels and digests |
+| DINOv3 | ViT-L/16 with 24 transformer blocks and positional rotation | 1,029 and 4,101 tokens of width 1,024 |
+| Structure | 16³ cells, 8 active channels, 24 padded channels, 12 normal Euler steps, shift 5 | Float32 latent |
+| Structure decoder | Dense 3D decoder, positive-logit occupancy and pooling | 32³ byte mask |
+| Coarse shape | Lexicographic mask coordinates, 512 conditioning, normal schedule | 32 channels per occupied cell |
+| Cascade | Sparse shape decoding and 64³ coordinate quantization | 64³ byte mask |
+| Fine shape | 1024 conditioning and simple schedule | 32 shape channels per occupied cell |
+| Surface | Sparse decoder subdivisions and dual-grid extraction | Positions, indices, subdivision guide |
+| Texture | Original seed plus one, fine shape context, 12 normal Euler steps | 32 texture channels per occupied cell |
+| Materials | Decoder reuses the surface subdivision guide | Aligned material values |
+| Rust GLB | Reconstruct, reduce, project, pack charts, bake base color and packed physical properties | Embedded binary glTF and native audit |
+
+Each flow has 30 transformer blocks and 640 named parameters. Turbo uses four unguided steps per shape stage. Stock uses 12 steps per shape stage with scheduled classifier-free guidance. `model schedule` reports the effective sigma, timestep, guidance and seed for each step. Native sparse input limits are 16,000 occupied cells at 32³ and 32,768 at 64³. Subdivision and output budgets also bound memory. A failed bound produces an error.
+
+## Inspectable execution
+
+Use the resident worker for a normal request. The following standalone commands are for local diagnosis and repeatable stage comparisons in a dedicated shell. Start with a fresh destination. Standalone commands reload the selected files. Stop any worker holding the same profile's model lease first. This sequence uses the synthetic caddy and Turbo settings.
+
+```powershell
+. .\scripts\Use-MeshTorch.ps1
+$native = .\scripts\Get-MeshDebugBinary.ps1 -Name teamy-mesh-native
+$inputFile = '..\teamy-docs\.scratch\trellis\caddy-input\input.png'
+$run = (New-Item -ItemType Directory -Path ".scratch\stages-$([guid]::NewGuid().ToString('N'))").FullName
+$env:TEAMY_MESH_HOME = Join-Path $run 'profile'
+$PSNativeCommandUseErrorActionPreference = $true
+$ErrorActionPreference = 'Stop'
+& $native model encode --image $inputFile --output "$run\features"
+$f512 = "$run\features\conditioning-512.f32"
+$f1024 = "$run\features\conditioning-1024.f32"
+$base = @('--variant','turbo','--seed','42','--precision','f32')
+& $native model sample @base --stage structure --conditioning $f512 --output "$run\structure"
+& $native model structure --latent "$run\structure\step-12.f32" --output "$run\grid"
+$mask32 = "$run\grid\occupancy-32.u8"
+& $native model sample @base --stage shape512 --conditioning $f512 --occupancy $mask32 --output "$run\coarse"
+& $native model decode --target cascade --occupancy $mask32 --latent "$run\coarse\step-04.f32" --output "$run\cascade"
+$mask64 = "$run\cascade\occupancy-64.u8"
+& $native model sample @base --stage shape1024 --conditioning $f1024 --occupancy $mask64 --output "$run\fine"
+$shape = "$run\fine\step-04.f32"
+& $native model decode --target surface --occupancy $mask64 --latent $shape --output "$run\surface"
+& $native model sample @base --stage texture --conditioning $f1024 --occupancy $mask64 --shape $shape --output "$run\texture"
+& $native model decode --target texture --occupancy $mask64 --latent "$run\texture\step-12.f32" --guide "$run\surface\subdivisions.bin" --output "$run\appearance"
+& $native model assemble --surface "$run\surface" --appearance "$run\appearance" --output "$run\model.glb" --triangles 20000 --texture 1024 --remesh 128
+& $native inspect --glb "$run\model.glb"
+```
+
+Each sample step produces `step-NN.f32` in little-endian contiguous channel-major order and a matching JSON descriptor. Use `--until 1` to stop after the first complete step. Rerun the same sampling command with `--resume <folder>\step-01.json` to continue. Resume validates the stage, variant, precision, effective seed, weights and input digests. Files are created without overwrite. A descriptor is the completion marker. A payload without its descriptor is incomplete.
+
+## Intermediate grids
+
+After structure and cascade decoding the CPU worker retains the exact 32³ and 64³ occupancy masks used by the next stage. They total 288 KiB in the current job directory, separate from the retry chain. Treat these as private image-derived files. The worker publishes each digest only after an atomic no-overwrite save. A missing optional grid does not prevent generation. An export-only cache hit has no new decoder outputs.
+
+The [Volume page](studio.md#inspect-a-work-in-progress) validates the recorded digest, counts binary flags, skips shared cell faces and rotates the preview from model Z-up to glTF Y-up. It uses the same rasterizer and camera as the final viewport. Navigation away from the grid returns to ordinary job status or the inspected GLB. The preview never replaces the job result.
+
+## Resuming an interrupted worker job
+
+Use `job retry --id <id>` after the original job reaches a terminal state and the cause of the interruption clears. Start the native CPU worker again if necessary. A retry gets its own ID and result. A fresh submission starts an independent checkpoint chain. For a cold benchmark, use a new submission on an unloaded worker.
+
+The Jobs page and `job progress` expose the last acknowledged CPU checkpoint. `last_checkpoint.restored` is true after a retry verifies a stored step. It changes to false when that job saves a new step. Model loading, measurement and later cancellation preserve the last receipt. A crash between writing the packet and publishing its receipt can leave the display one step behind. Retry validates actual files before reuse.
+
+The first CPU job in each retry chain owns up to four private `flow-<stage>.resume` files beside its retained input. A single packet contains a JSON header, newline and the latest complete little-endian float tensor. The worker stages and flushes the packet before replacing the previous one. The current cell limits bound total payload per chain to under 11 MiB. Keep these image-derived records private. They persist across worker exits and idle release with the other job data.
+
+A retry recomputes image conditioning and dependent decoder inputs. It validates the stage, model digest, precision, effective seed, conditioning, masks, shape dependency, size, finiteness and latent digest before using any stored step. A complete pass skips the corresponding network. An incomplete pass reports the remaining block count and continues with the next step. A corrupt packet fails the retry with a diagnostic. Use a fresh submission to regenerate from scratch. An interrupted block or decoder restarts from its preceding committed boundary.
+
+## Isolated Python reference
+
+The reference path is explicitly selected with `worker start --backend reference`. Windows, an already running rootless WSL Podman connection and immutable local image `f9bcc7bf7b9bf2e6bfadb650b39e89d2e4fb3845ae041bd203dadfc598452c0f` are required. Mesh uses `--pull=never`, no network, a read-only root, an unprivileged user, dropped capabilities, disabled privilege escalation and a bounded process count. Only the selected files and required driver components are mounted read-only. The GPU worker passes `/dev/dxg`. CPU probes omit GPU devices. Python is executed only inside that image. Job data travels over the container streams.
+
+### GPU admission
+
+`model admission --variant turbo --exporter hybrid` reports a one-sample cold-start estimate. The SDK equivalent is `Client::gpu_admission`. Neither starts a container or touches a model. The estimate expires immediately. Before starting the reference, Mesh acquires `Local\TeamyInferenceBenchmarkGpu0` exclusively and takes three new readings. The lease remains held during idle and shutdown. Other participating model owners cannot acquire it concurrently.
+
+The [matched synthetic measurements](../../teamy-docs/src/trellis-2.md) recorded the maximum per-process PyTorch reserve and a device-wide high-water mark, without separate per-stage allocator peaks. Mesh budgets the remaining portion of the measured PyTorch peak at every boundary. The smallest rounded-up gap between the observed device and allocator peaks was 1,662 MiB, including the original desktop baseline. Mesh uses that value as a one-time conservative setup allowance before initialization. Subsequent free-memory readings already include the initialized CUDA context. The extra exporter allowance is the remainder of each historical gap. These allowances are estimates, since the original run did not separately record driver allocations. Texture, geometry and other input changes can increase working memory.
+
+| Variant and exporter | Measured PyTorch peak MiB | Exporter allowance MiB | Cold free MiB including setup and 2 GiB safety |
+| --- | ---: | ---: | ---: |
+| Turbo Hybrid | 16,552 | 32 | 20,294 |
+| Stock Hybrid | 17,088 | 32 | 20,830 |
+| Turbo Native | 16,552 | 0 | 20,262 |
+| Stock Native | 17,088 | 0 | 20,798 |
+| Turbo Voyager | 16,626 | 935 | 21,271 |
+| Stock Voyager | 16,650 | 903 | 21,263 |
+
+The driver reading already reflects resident apps. Use `model reserve --mib 512 --seconds 60` only if coordinating additional pending allocations outside the common lock. This writes one aggregate to the selected Mesh profile. The worker reloads the aggregate on each check, even after detaching. Replace it as allocations appear in telemetry, or use `model reserve --mib 0` to clear it. Entries expire after the requested lifetime, up to one hour. This accounting cannot allocate GPU memory or claim or release the common lease. Mesh credits only its own live PyTorch allocation, rounded down and capped at the measured peak and current board use. The reference reports it over stdio and blocks for the host’s approval before CUDA initialization, immediately before loading and before each timed inference or export stage. Mesh checks the remaining budget against current free memory, and polls the safety reserve during work. Utilization is reported separately. VRAM occupancy alone never identifies a game.
+
+New reference results record the isolated PyTorch allocator at the beginning and peak of each timed stage. The incremental reserve is the peak minus the starting reservation. The outer export measurement includes nested operations. Account for this overlap when inspecting measurements. These figures exclude other software and allocations outside PyTorch. In particular, an incremental zero can mean that existing cached blocks were sufficient. The current guard retains the historical envelope until new measurements are independently qualified.
+
+A running Steam app or a foreground executable or window class associated with games defers work. The foreground check is a local heuristic that reads no titles, sends no input and changes no focus. Pressure or game activity releases Mesh’s own reference session. Stop targets only its uniquely named container. Unconfirmed cleanup retires the worker and surfaces the error. Keep other GPU users running. For long CPU work, retry after gaming ends.
+
+The reference export choices invoke the pinned Python pipeline. Its `native` exporter is the upstream option. The Rust exporter is named `rust`. Reconstruction and material baking use independent algorithms. Similar silhouettes or low per-stage numerical errors cannot establish lossless equivalence of generated meshes.

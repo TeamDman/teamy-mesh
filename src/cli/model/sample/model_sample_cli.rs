@@ -1,0 +1,82 @@
+use crate::cli::output::CliOutput;
+use crate::model::Precision;
+use crate::model::Stage;
+use crate::sdk::Variant;
+use arbitrary::Arbitrary;
+use eyre::Result;
+use facet::Facet;
+use figue as args;
+use teamy_cancellation::CancellationScope;
+
+/// Run a single cached flow network with verified, resumable Euler checkpoints.
+#[derive(Facet, Arbitrary, Debug, PartialEq)]
+#[facet(rename_all = "kebab-case")]
+pub struct ModelSampleArgs {
+    /// One of structure (default), shape512, shape1024 or texture.
+    #[facet(args::named)]
+    pub stage: Option<Stage>,
+    /// Turbo (default) or stock.
+    #[facet(args::named)]
+    pub variant: Option<Variant>,
+    /// Base seed. The texture pass advances it once.
+    #[facet(args::named)]
+    pub seed: Option<u32>,
+    /// f32 (default) or bf16 on CPU.
+    #[facet(args::named)]
+    pub precision: Option<Precision>,
+    /// Native encoder .f32 file. Use 512 for structure and shape512, 1024 otherwise.
+    #[facet(args::named)]
+    pub conditioning: String,
+    /// Binary mask for sparse passes. 32³ for shape512, 64³ for shape1024 and texture.
+    #[facet(args::named)]
+    pub occupancy: Option<String>,
+    /// The final 1024 shape .f32 checkpoint, for the texture pass only.
+    #[facet(args::named)]
+    pub shape: Option<String>,
+    /// Directory for step-NN.f32 tensors and step-NN.json descriptors. Never overwrites.
+    #[facet(args::named)]
+    pub output: String,
+    /// Last step to complete, starting at 1. The schedule is unchanged.
+    #[facet(args::named)]
+    pub until: Option<usize>,
+    /// Previous step-NN.json with a matching adjacent tensor.
+    #[facet(args::named)]
+    pub resume: Option<String>,
+}
+impl ModelSampleArgs {
+    #[cfg(not(feature = "native-encoder"))]
+    pub(crate) fn invoke(self, cancel: &CancellationScope) -> Result<CliOutput> {
+        cancel.bail_if_cancelled()?;
+        let _ = self;
+        eyre::bail!(
+            "Use teamy-mesh-native with feature native-encoder and LibTorch 2.11.0. See scripts/Use-MeshTorch.ps1."
+        );
+    }
+    #[cfg(feature = "native-encoder")]
+    pub(crate) fn invoke(self, cancel: &CancellationScope) -> Result<CliOutput> {
+        use crate::model::native::Flow;
+        use crate::model::native::SampleRequest;
+        use crate::model::native::Sampling;
+        use crate::model::native::require_cpu;
+        use crate::sdk::Client;
+        use crate::sdk::Progress;
+        require_cpu()?;
+        tch::set_num_threads(1);
+        let req = SampleRequest {
+            stage: self.stage.unwrap_or(Stage::Structure),
+            variant: self.variant.unwrap_or_default(),
+            seed: self.seed.unwrap_or(42),
+            precision: self.precision.unwrap_or_default(),
+            conditioning: self.conditioning.into(),
+            occupancy: self.occupancy.map(Into::into),
+            shape: self.shape.map(Into::into),
+            output: self.output.into(),
+            until: self.until,
+            resume: self.resume.map(Into::into),
+        };
+        let job = Sampling::prepare(&req, cancel)?;
+        let observe = |p: &Progress| tracing::info!(phase=%p.phase,elapsed_ms=p.elapsed_ms,progress=%p.label(),"Native CPU");
+        let flow = Flow::load(&Client::local()?, req.stage, req.variant, observe, cancel)?;
+        Ok(CliOutput::facet(flow.sample(job, observe, cancel)?))
+    }
+}

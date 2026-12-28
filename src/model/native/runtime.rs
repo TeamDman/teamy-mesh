@@ -1,0 +1,152 @@
+use super::native_job::NativeJob;
+use super::pipeline::Pipeline;
+use super::require_cpu;
+use crate::reference::game_check;
+use crate::sdk::Client;
+use crate::sdk::JobSpec;
+use crate::sdk::Variant;
+use crate::worker::Artifact;
+use crate::worker::Reporter;
+use eyre::Result;
+use eyre::WrapErr;
+use std::collections::BTreeMap;
+use std::time::Instant;
+use teamy_cancellation::CancellationScope;
+use tempfile::Builder;
+
+/// Temporary arrays are local to one job. Each explicit retry chain also keeps
+/// its most recent completed flow steps in its original private job folder.
+pub(crate) struct NativeRuntime {
+    client: Client,
+    resident: Option<Pipeline>,
+}
+
+impl NativeRuntime {
+    pub(crate) fn discover(client: &Client, cancel: &CancellationScope) -> Result<Self> {
+        cancel.bail_if_cancelled()?;
+        require_cpu()?;
+        let config = client.configuration()?;
+        if let Err(turbo) = config.validate(Variant::Turbo) {
+            config
+                .validate(Variant::Stock)
+                .wrap_err_with(|| format!("Turbo also unavailable ({turbo:#})"))?;
+        }
+        tch::set_num_threads(1);
+        Ok(Self {
+            client: client.clone(),
+            resident: None,
+        })
+    }
+    pub(crate) fn loaded(&self) -> Option<Variant> {
+        self.resident.as_ref().map(|model| model.variant)
+    }
+
+    pub(crate) fn release(&mut self) {
+        self.resident = None;
+    }
+
+    pub(crate) fn generate(
+        &mut self,
+        spec: &JobSpec,
+        source: Vec<u8>,
+        reporter: &Reporter,
+        cancel: &CancellationScope,
+    ) -> Result<Artifact> {
+        cancel.bail_if_cancelled()?;
+        require_cpu()?;
+        game_check()?;
+        let started = Instant::now();
+        let variant = spec.settings.variant;
+        if self.loaded() != Some(variant) {
+            self.release();
+        }
+        let scratch = Builder::new()
+            .prefix(".native-")
+            .tempdir_in(self.client.home())?;
+        let recovery = spec
+            .recovery_id
+            .as_ref()
+            .map(|id| self.client.job_dir(id))
+            .transpose()?;
+        if let Some(directory) = &recovery {
+            eyre::ensure!(
+                directory.symlink_metadata()?.is_dir(),
+                "Missing private recovery folder"
+            );
+        }
+        let mut job = NativeJob {
+            recovery: recovery.as_deref(),
+            root: scratch.path(),
+            input_sha256: &spec.input_sha256,
+            settings: spec.settings,
+            reporter,
+            cancel,
+            seconds: BTreeMap::new(),
+        };
+        let warm = self
+            .resident
+            .as_ref()
+            .is_some_and(|p| p.fully_loaded() || p.can_reuse(&job));
+        #[cfg(windows)]
+        if !warm && self.resident.is_some() && memory_check(false).is_err() {
+            self.release();
+        }
+        #[cfg(windows)]
+        memory_check(warm)?;
+        if self.resident.is_none() {
+            self.resident = Some(Pipeline::new(&self.client, variant)?);
+        }
+        let pipeline = self
+            .resident
+            .as_mut()
+            .ok_or_else(|| eyre::eyre!("No CPU pipeline"))?;
+        let export_only = pipeline.can_reuse(&job);
+        let (bytes, reused_decode) = match pipeline.generate(&mut job, source) {
+            Ok(bytes) => bytes,
+            Err(error) => {
+                if !pipeline.keep_resident(&job, export_only) {
+                    self.release();
+                } else if export_only && !pipeline.can_reuse(&job) {
+                    return Err(error).wrap_err(
+                        "Cached mesh failed validation and was discarded. Retry to regenerate it",
+                    );
+                }
+                return Err(error);
+            }
+        };
+        let stage_seconds = job.seconds;
+        if let Err(error) = scratch.close() {
+            tracing::warn!(%error,"Unable to clear this job's temporary native arrays");
+        }
+        Ok(Artifact {
+            bytes,
+            stage_seconds,
+            gpu_stages: Vec::new(),
+            worker_ms: Some(u64::try_from(started.elapsed().as_millis())?),
+            warm: Some(warm),
+            reused_decode: Some(reused_decode),
+        })
+    }
+}
+
+#[cfg(windows)]
+fn memory_check(warm: bool) -> Result<()> {
+    use eyre::ensure;
+    use windows::Win32::System::SystemInformation::GlobalMemoryStatusEx;
+    use windows::Win32::System::SystemInformation::MEMORYSTATUSEX;
+    let mut status = MEMORYSTATUSEX {
+        dwLength: u32::try_from(size_of::<MEMORYSTATUSEX>())?,
+        ..MEMORYSTATUSEX::default()
+    };
+    // SAFETY: The correctly sized, initialized structure is writable throughout this call.
+    unsafe { GlobalMemoryStatusEx(&raw mut status) }?;
+    // A cold model holds about 13 GiB of verified parameters. Keep additional host
+    // memory available for transient sparse features, attention and the desktop.
+    let gib = if warm { 8_u64 } else { 21_u64 };
+    ensure!(
+        status.ullAvailPhys >= gib * (1 << 30),
+        "Native CPU generation needs {gib} GiB free host RAM. Current free bytes {}",
+        status.ullAvailPhys
+    );
+    Ok(())
+}
