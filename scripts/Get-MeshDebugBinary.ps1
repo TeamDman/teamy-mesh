@@ -22,9 +22,9 @@ try {
         $manifest=(Resolve-Path -LiteralPath $manifest).Path
         $identity=$manifest.Replace('/','\').ToUpperInvariant()
         $digest=[Convert]::ToHexString([Security.Cryptography.SHA256]::HashData([Text.Encoding]::UTF8.GetBytes($identity))).Substring(0,16).ToLowerInvariant()
-        $name=(Split-Path (Split-Path $manifest -Parent) -Leaf) -replace '[^A-Za-z0-9._-]','-'
+        $checkoutName=(Split-Path (Split-Path $manifest -Parent) -Leaf) -replace '[^A-Za-z0-9._-]','-'
         $target=(Get-Content -LiteralPath $hint -Raw).Trim()
-        if ($target -notmatch '^[A-Za-z]:\\CargoTargets\\[A-Za-z0-9._-]+$' -or (Split-Path $target -Leaf) -ne "$name--$digest") {
+        if ($target -notmatch '^[A-Za-z]:\\CargoTargets\\[A-Za-z0-9._-]+$' -or (Split-Path $target -Leaf) -ne "$checkoutName--$digest") {
             throw 'The local target hint does not match this checkout'
         }
         $owner=Join-Path $target '.workspace-manifest'

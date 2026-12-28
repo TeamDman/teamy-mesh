@@ -168,7 +168,11 @@ fn real_worker_recovers_from_malformed_asset_and_preserves_revisions() {
         assert_eq!(c.result(&other.id).unwrap().sha256, result.sha256);
         check_retained_revision(c, cancel, root, &job, &input, &output);
         assert_eq!(c.list(cancel).unwrap().len(), 3);
-        assert!(!c.stop(cancel).unwrap().running);
+        let generation = c.worker_status().expect("Live owner").generation;
+        let stopped = c.stop(cancel).expect("Retirement acknowledgement");
+        assert!(!stopped.running && !stopped.stopping);
+        assert_eq!(stopped.generation, generation);
+        assert_eq!(stopped.reason, None);
         assert_eq!(c.status(&other.id).unwrap().state, JobState::Succeeded);
         let _ = c
             .submit(Request::inspect(&source), cancel)

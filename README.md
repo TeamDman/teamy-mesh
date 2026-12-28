@@ -35,7 +35,7 @@ The optional CPU worker uses the existing LibTorch 2.11.0 distribution. Run thes
 cargo build --locked --offline --no-default-features --features native-encoder --bin teamy-mesh-native
 ```
 
-The studio locates this sibling executable when starting the CPU worker. Its Rust inference path uses LibTorch operators. Allow several hours and at least 21 GiB of free host RAM for the first generation. The [native pipeline](docs/native.md) describes numerical tests, intermediate formats and remaining differences from the GPU reference.
+The studio locates this sibling executable when starting the CPU worker. Its Rust inference path uses LibTorch operators. Allow several hours and at least 21 GiB of free host RAM for the first generation. The single-thread caddy test took about six hours. The isolated Turbo Hybrid GPU worker took 180.6 seconds cold and a median 26.1 seconds warm. The [measured results](docs/qualification.md#measured-native-generation) show differences in texture and label detail. See the [native pipeline](docs/native.md) for numerical tests and intermediate formats.
 
 ## Select a worker
 

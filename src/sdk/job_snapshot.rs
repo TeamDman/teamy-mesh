@@ -91,10 +91,65 @@ impl JobSnapshot {
             .and_then(|d| u64::try_from(d.as_millis()).ok());
         self.progress = p;
     }
+    /// Retain measured rates and completed work on interruption. A terminal
+    /// state cannot have time remaining, even on the last nested stage.
+    pub(crate) fn clear_finished_estimates(&mut self) {
+        if self.state.terminal() {
+            self.eta_ms = None;
+            self.progress.eta_seconds = None;
+            if let Some(step) = &mut self.stage_progress {
+                step.eta_seconds = None;
+            }
+        }
+    }
     pub(crate) fn transition(&mut self, state: JobState, phase: &str, error: Option<JobError>) {
         self.state = state;
         phase.clone_into(&mut self.stage);
         phase.clone_into(&mut self.progress.phase);
         self.error = error;
+        self.clear_finished_estimates();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn finished_jobs_keep_counts_and_rates_without_a_future_eta() {
+        let spec = JobSpec {
+            task: Task::GenerateMesh,
+            settings: Settings::default(),
+            input_sha256: String::new(),
+            output: None,
+            created_utc_ms: 0,
+            generation: String::new(),
+            recovery_id: None,
+        };
+        let mut job = JobSnapshot::new(JobId::new(), &spec, 512);
+        let mut progress = Progress {
+            items_done: 2,
+            items_total: Some(10),
+            ..Progress::default()
+        };
+        progress.measure(Duration::from_secs(2));
+        for state in [
+            JobState::Cancelled,
+            JobState::Failed,
+            JobState::Partial,
+            JobState::Succeeded,
+        ] {
+            job.transition(JobState::Running, "testing", None);
+            job.update(progress.clone());
+            job.stage_progress = Some(progress.clone());
+            job.clear_finished_estimates();
+            assert_eq!(job.eta_ms, Some(8000));
+            job.transition(state, "finished", None);
+            assert!(job.eta_ms.is_none() && job.progress.eta_seconds.is_none());
+            let step = job.stage_progress.as_ref().expect("Keep the last stage");
+            assert!(step.eta_seconds.is_none() && !step.label().contains("left"));
+            assert_eq!(step.items_done, 2);
+            assert_eq!(step.items_per_second, Some(1.0));
+        }
     }
 }

@@ -2,6 +2,8 @@ use super::Backend;
 use super::Client;
 use super::WorkerStatus;
 use super::native_command;
+use super::owner_alive;
+use super::read_record;
 use super::replace;
 use crate::detached;
 use eyre::Result;
@@ -118,6 +120,29 @@ impl Client {
         Ok(self.home.join(format!("stop-{id}")))
     }
 
+    // A health query can only say that a profile no longer has a live owner.
+    // A stop request additionally needs the retiring owner's final record. The
+    // caller holds the queue gate, so a replacement cannot publish mid-read.
+    fn shutdown_receipt(&self, generation: &str) -> Result<Option<WorkerStatus>> {
+        let mut receipt: WorkerStatus = read_record(&self.home.join("worker.json"))?;
+        ensure!(
+            receipt.generation == generation,
+            "Worker changed before shutdown was confirmed for {generation}"
+        );
+        if owner_alive(&self.home.join("worker.lock"))? {
+            return Ok(None);
+        }
+        ensure!(
+            !receipt.running && receipt.active.is_none() && receipt.loaded.is_none(),
+            "Worker {generation} exited without acknowledging shutdown. Check the worker log"
+        );
+        if let Some(issue) = &receipt.reason {
+            bail!("{issue}");
+        }
+        receipt.stopping = false;
+        Ok(Some(receipt))
+    }
+
     /// Ask this profile's worker to retire its own runtime and wait for acknowledgement.
     ///
     /// # Errors
@@ -138,15 +163,11 @@ impl Client {
         let start = Instant::now();
         loop {
             cancel.bail_if_cancelled()?;
-            let status = self.worker_status()?;
-            if !status.running || status.generation != generation {
-                if !status.running
-                    && status.generation == generation
-                    && let Some(issue) = &status.reason
-                {
-                    bail!("{issue}");
+            {
+                let _gate = self.gate(cancel)?;
+                if let Some(status) = self.shutdown_receipt(&generation)? {
+                    return Ok(status);
                 }
-                return Ok(status);
             }
             ensure!(
                 start.elapsed() < Duration::from_secs(75),
@@ -160,6 +181,42 @@ impl Client {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn shutdown_needs_a_matching_clean_receipt_and_the_released_lease() -> Result<()> {
+        use crate::sdk::try_acquire;
+        let root = tempfile::tempdir()?;
+        let client = Client::at(root.path())?;
+        let path = root.path().join("worker.json");
+        let mut status = WorkerStatus {
+            running: true,
+            stopping: true,
+            generation: "test".to_owned(),
+            ..WorkerStatus::default()
+        };
+        replace(&path, &status)?;
+        let _ = client
+            .shutdown_receipt("test")
+            .expect_err("Owner disappeared without finalizing");
+        status.running = false;
+        status.reason = Some("Unconfirmed reference exit".to_owned());
+        replace(&path, &status)?;
+        let _ = client
+            .shutdown_receipt("test")
+            .expect_err("Preserve unconfirmed shutdown");
+        status.reason = None;
+        replace(&path, &status)?;
+        let _ = client
+            .shutdown_receipt("other")
+            .expect_err("Different generation");
+        let held = try_acquire(&root.path().join("worker.lock"))?.expect("Fixture lease");
+        assert!(client.shutdown_receipt("test")?.is_none());
+        drop(held);
+        let receipt = client.shutdown_receipt("test")?.expect("Final receipt");
+        assert_eq!(receipt.generation, "test");
+        assert!(!receipt.stopping);
+        Ok(())
+    }
+
     #[test]
     fn concurrent_stop_writers_share_one_marker() -> Result<()> {
         let home = tempfile::tempdir()?;

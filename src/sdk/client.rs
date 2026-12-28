@@ -144,6 +144,8 @@ impl Client {
                 job.transition(JobState::Failed,"interrupted",Some(JobError::new("interrupted","The worker exited before recording completion. Inspect the job folder before resubmitting.",false)));
             }
         }
+        // Apply the terminal ETA rule to saved v1 records from earlier workers too.
+        job.clear_finished_estimates();
         Ok(job)
     }
     /// # Errors

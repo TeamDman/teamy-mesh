@@ -10,7 +10,7 @@ Run these checks from the repository root in a dedicated PowerShell 7.4 process.
 .\scripts\Test-Windows.ps1 -Admission
 ```
 
-Windows checks cover the default library, CLI and integration tests, and the optional native feature set. Some tests run in both configurations. The default suite covers asynchronous worker control, CLI discovery, malformed GLBs, input preparation, reconstruction, worker admission, output conflicts and cancellation. The native set also checks attention, positions, resume validation, spatial neighborhoods and streaming across convolution tiles.
+The Windows run passed 52 default unit tests, 18 integration tests and 66 tests with the native feature set. Some tests run in both configurations. The default suite covers asynchronous worker control, CLI discovery, malformed GLBs, input preparation, reconstruction, worker admission, output conflicts and cancellation. The native set also checks attention, positions, resume validation, spatial neighborhoods and streaming across convolution tiles.
 
 The standard virtual studio test produced 16 captures across five window sizes. The optional admission check produced a seventeenth frame with the selected GPU estimate and verified that no generation worker started. With `-VolumeRun` set to the completed caddy test ID, the same test saved three additional frames. The 32³ view showed 3,269 occupied cells, and the 64³ view showed 13,422. Back and forward restored the correct GLB or verified grid, and a grid-only export was rejected. The standalone launcher also opened a private headless 20,000-triangle demo, saved a 1320 × 840 screenshot, closed and exited successfully. The sizes in points were 1320 × 840, 1280 × 800, 960 × 640, 720 × 560 and 480 × 360. The smaller windows used 125%, 150% and 200% scale, respectively. Inspected the textured viewport, topology, tabs, settings, source and in-progress states for clipped content. The screenshots use the application's egui paint commands and a software rasterizer. A separate no-paint test sends Show, Resize, Hide and Close through the window command channel and asserts the commands returned by eframe’s hidden logic pass. It creates no OS window. Foreground native dialogs, display migration and physical input remain manual checks.
 
@@ -89,7 +89,45 @@ $case = [guid]::NewGuid().ToString('N')
 .\scripts\Test-Windows.ps1 -Admission -VolumeRun $case
 ```
 
-The first command starts a private worker, opens a headless studio and cancels during the first DINO transformer. The worker reached `cancelled` with no result, no output directory and no live numerical scratch. The Resume test cancels during structure step two, stops the private CPU worker and starts a new one. It checks that an explicit retry begins with 570 remaining blocks and keeps the digest of the first committed step. The Complete command allows up to 16 hours. It checks a cold Turbo seed 42 run, digest and GLB read-back, a second export with the resident decoded result, screenshots, idle release and shutdown. The optional `-KeepProbeOutputs` retains the 32 committed Euler steps, image conditioning, occupancy masks and sparse decoder outputs for comparisons. Omit it for a routine smoke test.
+The first command starts a private worker, opens a headless studio and cancels during the first DINO transformer. The worker reached `cancelled` with no result, no output directory and no live numerical scratch. The Resume test cancels during structure step two, stops the private CPU worker and starts a new one. It checks that an explicit retry begins with 570 remaining blocks and keeps the digest of the first committed step. On the cold restart test, the first job saved step one and stopped at block 61 of 630. The replacement worker restored that step and reached block 1 of 570 in 67.3 seconds. Cancelling the retry left the saved packet hash unchanged. A Jobs capture exposed a stale remaining-time estimate on a cancelled stage. Reopening those records with the corrected SDK kept the measured block counts and rates and cleared the whole-job and stage estimates. The Complete command allows up to 16 hours. It checks a cold Turbo seed 42 run, digest and GLB read-back, a second export with the resident decoded result, screenshots, idle release and shutdown. The optional `-KeepProbeOutputs` retains the 32 committed Euler steps, image conditioning, occupancy masks and sparse decoder outputs for comparisons. Omit it for a routine smoke test.
+
+### Measured native generation
+
+A cold Windows CPU pass on one idle-priority thread took 21,645.469 seconds end to end (6 h 00 min 45 s). This was the real worker path from the transparent caddy through both DINO encodings, the Turbo network, the decoders and the native exporter. It ran in a debug build. The job began before later UI and recovery additions, so that pass alone cannot validate those additions. The completed texture tensor has SHA-256 `233bd8519affd928526631023d492a7626e268db1dd424daff3c916753f353cc`.
+
+| Stage | Worker seconds |
+| --- | ---: |
+| Image encoding | 70.430 |
+| Structure sampling and decoding | 3,721.599 |
+| Coarse shape and cascade | 790.911 |
+| Fine shape sampling | 4,287.358 |
+| Surface decoding | 523.339 |
+| Texture sampling | 11,756.842 |
+| Material decoding | 466.267 |
+| GLB export | 28.589 |
+
+There were 3,269 occupied coarse cells, then 13,422 fine cells. The next subdivision counts were 53,442, 215,663, 864,161 and 3,458,720. The surface had 6,929,634 raw triangles. The exporter extracted 352,048 triangles from a 128 grid, reduced them to 20,000 and packed 133 UV charts. The 2,676,388-byte model contains two 1024 × 1024 maps. A second 8,000-triangle revision on a 64 grid with 512 px maps took 25.903 seconds. It reused the resident decoded geometry and materials. Treat that time as a rebake only.
+
+Both GLBs have one connected component, Euler characteristic 2 and no reported topology flags. They have 10,002 and 4,002 welded vertices, respectively. The audit does not establish freedom from self-intersections or overlapping UVs.
+
+Replaying the exporter with the committed program from `e605425` produced the identical SHA-256 `e29b801c486aef226eeaa5ed31b5bf37e27b15bbbdcc70efef88b0200111d6a7` in 31.056 seconds. The following commands compare it to the archived GPU views. Use a fresh output name on repetition.
+
+```powershell
+$mesh = .\scripts\Get-MeshDebugBinary.ps1
+$views = .\scripts\Get-MeshDebugBinary.ps1 -Name qualify_views
+$dir = ".scratch/native-worker-$case"
+$glb = "$dir/replay-$([guid]::NewGuid().ToString('N')).glb"
+& $mesh model assemble --surface "$dir/probes/decode-Surface" --appearance "$dir/probes/decode-Texture" --remesh 128 --triangles 20000 --texture 1024 --output $glb
+& $views $mesh '..\teamy-docs\.scratch\trellis\turbo-hybrid-02\run-04' $glb
+```
+
+| Native CPU vs archived Turbo Hybrid | Silhouette IoU | Mean absolute RGB error on shared pixels (0–255) |
+| --- | ---: | ---: |
+| Front | 0.9944805 | 22.387834 |
+| Side | 0.9939828 | 13.875281 |
+| Rear | 0.9955731 | 16.686163 |
+
+The native result preserved the broad proportions of the caddy but changed the lid, colors and leaf emblem. Part of the front label appears smeared. High silhouette overlap does not establish texture parity. Use the isolated GPU reference when that particular output appearance is important.
 
 To check the first Turbo step for each sparse stage and the full-resolution decoder outputs, use the same case ID and the rootless connection selected earlier. Only inputs matching [the synthetic caddy manifest](../reference/caddy.json) can be mounted. A different backend or a changed occupancy decision can legitimately produce another digest. Investigate such differences before accepting new baseline values.
 
@@ -98,6 +136,8 @@ To check the first Turbo step for each sparse stage and the full-resolution deco
 .\scripts\Test-Structure.ps1 -Run $case -CaddyRun $case -ReferenceMachine $connection
 .\scripts\Test-CaddyDecoders.ps1 -WorkerRun $case -ReferenceMachine $connection
 ```
+
+With the final native caddy latent as input, the independent CPU structure decoder agreed on all 32,768 occupancy decisions. Comparing all 262,144 logits gave RMSE 8.446e-5 and peak absolute error 5.341e-4. The isolated cascade reproduced the complete 262,144-byte fine grid, including all 13,422 occupied cells, in 212.2 seconds.
 
 The full decoder check runs the coarse cascade and the detailed shape and material pair separately. Use `-Groups cascade` or `-Groups detail` to rerun just one group. The reference receives individual read-only input files, with hashes checked on the host and in the container. It loads no GPU device. The report records all file-level differences before applying the same thresholds as the small fixture.
 
@@ -123,11 +163,27 @@ A per-step report under `.scratch/caddy-schedule-<run>/<stage>` records the samp
 The reference test is opt-in. Run it separately from CPU inference on a quiet host with the already running rootless connection and sufficient memory. It first checks the shared reservation and current free memory. The worker takes a fresh lease and makes its own checks before creating a GPU session. This test never stops another owner. With `-Runs 4` the same worker must produce one cold and three warm Turbo Hybrid runs with the pinned seed 42, remesh 128, 20,000 triangles and 1024 px maps.
 
 ```powershell
-.\scripts\Test-ReferenceWorker.ps1 -ReferenceMachine $connection -Runs 4
+$gpu = [guid]::NewGuid().ToString('N')
+.\scripts\Test-ReferenceWorker.ps1 -ReferenceMachine $connection -Run $gpu -Runs 4
+.\scripts\Test-ReferenceWorker.ps1 -CheckOnly -Run $gpu -Runs 4
 ```
 
 Look under `.scratch/reference-worker-<run>` for the admission snapshot, job reports and verified GLBs. The test checks owner reuse, timestamps, digests, embedded maps, allocator measurements and final shutdown. A topology warning is reported for review. The generator wall clock and the enclosing job clock have different boundaries. Inspect both before comparing timings. The allocator records are per-process and do not describe total device usage.
 
-## Historical GPU evidence
+### Observed reference runs
 
-The historical Python GPU timings of 24.96 seconds for Turbo Hybrid and 37.22 seconds for stock are from [Teamy Docs](../../teamy-docs/src/trellis-2.md). The historical peak was 18,245 MiB. These observations do not measure this Rust application. The current isolated GPU worker requires a fresh safety-qualified run before attributing GPU throughput to Mesh.
+The pinned offline container generated four Turbo Hybrid caddies in a single Mesh session with one model load. All four outputs had 20,000 triangles, one connected component, both embedded maps and zero topology flags. Rechecking the 12 rendered views against the archived Turbo Hybrid run gave silhouette IoU of 0.9993526 to 0.9997733 and RGB mean absolute error of 0.785812 to 1.095450 on the same scale. File hashes varied between runs.
+
+| Run | Worker seconds | Whole job seconds | Sum of timed generation stages in seconds | Peak PyTorch reserve in MiB |
+| --- | ---: | ---: | ---: | ---: |
+| Cold | 180.619 | 184.597 | 31.24545 | 16,140 |
+| Warm 1 | 26.073 | 26.549 | 25.13214 | 16,552 |
+| Warm 2 | 26.339 | 26.851 | 25.40519 | 16,552 |
+| Warm 3 | 25.442 | 25.976 | 24.53869 | 16,552 |
+| Warm median | 26.073 | 26.549 | 25.13214 | 16,552 |
+
+The cold worker clock includes reference imports, file verification and model loading. Stage times omit setup and gaps between operations. The host admitted the test after three stable readings of 20,309 MiB free against 20,294 MiB required, including the 2,048 MiB reserve. Over 196 board samples from partway through setup until release, the highest total usage was 20,893 MiB and the lowest free reading was 3,250 MiB. Polling can miss short transients. These board readings include other processes. No application was stopped to make room.
+
+The first harness treated the idle status text as a shutdown error after writing all four results. The generation's final record confirmed retirement. A separate check found zero running containers and 20,308 MiB free. Replaying the saved jobs with `-CheckOnly` verified the owner, settings, hashes, GLBs and allocator receipts without loading a model. The SDK now checks a matching retirement record and released owner lock on an active stop request.
+
+The [historical GPU comparison](../../teamy-docs/src/trellis-2.md) recorded 24.96 seconds for warm Turbo Hybrid and 37.22 seconds for stock, with a board peak of 18,245 MiB. This session exercised Turbo Hybrid only. It used the isolated Python GPU implementation. There is no native Rust CUDA throughput measurement.

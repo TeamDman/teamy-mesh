@@ -28,6 +28,8 @@ An example with an inspection worker running follows.
 
 Readiness means the selected worker accepts the operation subject to admission. Memory, game, lock and weight checks can still fail before inference. A capacity of four includes the active job. A busy queue rejects new submissions. Keep the caller on the same profile for the whole job. An aggregator should leave worker selection and lifecycle to the user.
 
+When stopping an active owner, `Client::stop` and `worker stop` require a matching final record and released lock. If the owner vanishes without that record, check the worker log before another submission. A status query on a normally inactive profile can report `reason` as `Worker stopped` with no active generation.
+
 ## Submit and observe
 
 ```powershell
