@@ -1,0 +1,85 @@
+# SPDX-License-Identifier: MPL-2.0
+# Included in the pinned rootless worker command. Diagnostic transfer is
+# available only for one fixed synthetic PNG and the original Turbo preset.
+def validate_trace(data, args):
+    import hashlib
+    expected = "5e4878890c8f9b8e0feb8d300a5e551957a9fae3ed68ad26a84aa0c283cb7fb9"
+    if hashlib.sha256(data).hexdigest() != expected or vars(args) != dict(
+        variant="turbo", exporter="hybrid", seed=42, triangles=20000,
+        texture=1024, remesh=128, resolution=1024
+    ):
+        raise ValueError("Trace requires the original synthetic tea caddy preset")
+
+
+def caddy_capture():
+    import contextlib
+    import hashlib
+    import torch
+    from voyager import native as native
+
+    original_call = native.call
+    original_sample = native.ksample
+    stages = iter(("structure", "shape512", "shape1024", "texture"))
+
+    def emit(name, data, original_dtype):
+        if data.device.type != "cpu" or data.numel() > 4_199_424:
+            raise ValueError("Unexpected reference packet size")
+        raw = data.contiguous().numpy().tobytes()
+        part = dict(name=name, shape=list(data.shape), dtype=original_dtype,
+                    size=len(raw), sha256=hashlib.sha256(raw).hexdigest(),
+                    torch_version=str(torch.__version__))
+        event("caddy trace", length=len(raw), trace_part=part)
+        wire.write(raw)
+        wire.flush()
+
+    def floating(name, tensor):
+        if tensor.dtype not in (torch.float16, torch.bfloat16, torch.float32):
+            raise ValueError("Unexpected reference dtype")
+        # Move the original value first. Widening on CPU preserves the
+        # representable values and requires no second GPU allocation.
+        emit(name, tensor.detach().cpu().float(), str(tensor.dtype))
+
+    def grid(side, coords):
+        if coords.dtype not in (torch.int32, torch.int64):
+            raise ValueError("Expected integer grid coordinates")
+        xyz = coords.detach().cpu().long()
+        if xyz.ndim != 2 or xyz.shape[1] != 4 or not 0 < xyz.shape[0] <= 32768:
+            raise ValueError("Unexpected sparse coordinate count")
+        if torch.any(xyz[:, 0] != 0) or torch.any(xyz[:, 1:] < 0) or torch.any(xyz[:, 1:] >= side):
+            raise ValueError("Out of range grid coordinates")
+        ids = (xyz[:, 1] * side + xyz[:, 2]) * side + xyz[:, 3]
+        if torch.any(ids[1:] <= ids[:-1]):
+            raise ValueError("Sparse coordinates must be in increasing mask order")
+        mask = torch.zeros(side**3, dtype=torch.uint8, device="cpu")
+        mask[ids] = 1
+        emit("occupancy-" + str(side), mask.view(side, side, side), str(coords.dtype))
+
+    def call(node, *args, **kwargs):
+        result = original_call(node, *args, **kwargs)
+        if node is native.T2.Trellis2Conditioning:
+            positive = result[0][0]
+            floating("conditioning-512", positive[0])
+            floating("conditioning-1024", positive[1]["embeds"])
+        if node is native.T2.Trellis2ShapeStage:
+            grid(32, result[2]["coords"])
+        if node is native.T2.Trellis2UpsampleStage:
+            grid(64, result[2]["coords"])
+        return result
+
+    def sample(*args, **kwargs):
+        name = next(stages)
+        result = original_sample(*args, **kwargs)
+        floating(name, result["samples"])
+        return result
+
+    @contextlib.contextmanager
+    def capture():
+        native.call, native.ksample = call, sample
+        try:
+            yield
+            if next(stages, None) is not None:
+                raise ValueError("Incomplete caddy prediction")
+        finally:
+            native.call, native.ksample = original_call, original_sample
+
+    return capture()

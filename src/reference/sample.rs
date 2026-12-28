@@ -132,7 +132,7 @@ mod tests {
             snapshot.budget(Variant::Turbo, Exporter::Rust, Some(stage), credit, pending)
         };
         for (stage, measured, cap) in [
-            (NativeStage::Dino, 1610, 2304),
+            (NativeStage::Dino, 1614, 2304),
             (NativeStage::Structure, 2890, 4096),
             (NativeStage::DecodeStructure, 580, 1024),
             (NativeStage::Shape512, 2900, 4096),

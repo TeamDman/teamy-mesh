@@ -31,6 +31,7 @@ impl ModelArgs {
             ModelCommand::Admission(args) => args.invoke(cancel),
             ModelCommand::Assemble(args) => args.invoke(cancel),
             ModelCommand::Compare(args) => args.invoke(cancel),
+            ModelCommand::CompareTrace(args) => args.invoke(cancel),
             ModelCommand::Decode(args) => args.invoke(cancel),
             ModelCommand::Encode(args) => args.invoke(cancel),
             ModelCommand::Reserve(args) => args.invoke(cancel),
@@ -38,6 +39,7 @@ impl ModelArgs {
             ModelCommand::Schedule(args) => args.invoke(cancel),
             ModelCommand::Structure(args) => args.invoke(cancel),
             ModelCommand::Inspect(args) => args.invoke(cancel),
+            ModelCommand::Trace(args) => args.invoke(cancel),
         }
     }
 }

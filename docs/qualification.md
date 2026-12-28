@@ -271,6 +271,24 @@ Across 504 external board readings through worker shutdown, the lowest free read
 
 The complete CUDA job produced SHA-256 `e467aef2538d3fa61cb52ece069a28d287b5f80ef137c72a43d2b13221a09ea0`. An independent replay from the saved decoder directories regenerated the identical GLB in 30.550 seconds. Against the archived Turbo Hybrid views, front, side and rear silhouettes had IoU 0.9944805, 0.9939828 and 0.9955731, respectively. Mean absolute RGB errors were 22.387834, 13.875292 and 16.686141 on a 0–255 scale. As on CPU, the right side of the leaf emblem appears smeared.
 
+### Native repeat with enforced allocator ceilings
+
+A second full native CUDA run used the [per-stage caps](native.md) in `9bdee16`. Three cold readings each showed 21,798 MiB free before admission. The cap for the largest pass was 5,120 MiB, giving the complete job an 8,862 MiB cold estimate before any pending work. This run did not emulate contention or a 10 GiB desktop load. The two runs used the same input, seed, float32 graph, CPU conditioning and dense decoding. The second job took 417.975 seconds (417.893 worker seconds). All 472 external board readings through shutdown left at least 17,688 MiB free. Maximum sampled board use was 6,455 MiB.
+
+| GPU stage | Actual reserved MiB | Enforced cap MiB |
+| --- | ---: | ---: |
+| Structure flow | 2,888 | 4,096 |
+| 512 shape flow | 2,828 | 4,096 |
+| Cascade | 1,572 | 2,304 |
+| 1024 shape flow | 3,692 | 5,120 |
+| Surface decode | 3,138 | 4,352 |
+| Texture flow | 3,698 | 5,120 |
+| Material decode | 3,126 | 4,352 |
+
+All 32 terminal step files, both conditioning tensors, both grids, subdivision flags, triangle indices, vertices, materials and the 20,000-triangle GLB matched the first native CUDA job byte for byte. `model compare` matched 3,458,722 cells and all 3,464,822 oriented triangle pairs. It measured zero position and material error. Reusing the decoded result for 8,000 triangles took 29.055 worker seconds and passed read-back and topology checks. The private owner released its cached result and retired.
+
+Standalone capped checks also passed for DINOv3 (1,614 MiB under 2,304 MiB), dense decode (580 MiB under 1,024 MiB) and all three sparse fixture decoders. The DINOv3 budget uses this larger observation. It leaves the rounded cap unchanged. These checks establish repeatability for this configuration and fixture. New sources may exceed a cap and stop with a capacity error.
+
 ### CPU and CUDA worker outputs
 
 Compare the complete caddy runs by passing both sets of decoder folders. Here `$case` is a retained CPU run and `$cuda` a retained native CUDA run. The command also works for two separate native predictions on the same backend if their root masks match.
@@ -322,3 +340,47 @@ The cold worker clock includes reference imports, file verification and model lo
 The first harness treated the idle status text as a shutdown error after writing all four results. The generation's final record confirmed retirement. A separate check found zero running containers and 20,308 MiB free. Replaying the saved jobs with `-CheckOnly` verified the owner, settings, hashes, GLBs and allocator receipts without loading a model. The SDK now checks a matching retirement record and released owner lock on an active stop request.
 
 The [historical GPU comparison](../../teamy-docs/src/trellis-2.md) recorded 24.96 seconds for warm Turbo Hybrid and 37.22 seconds for stock, with a board peak of 18,245 MiB. This reference session exercised Turbo Hybrid only. It used the isolated Python GPU implementation. The native runs use a different precision policy, export path and residency strategy.
+
+## Isolating differences from the production reference
+
+`model trace` runs the existing pinned rootless image once under the ordinary Turbo Hybrid lease, pulls the two DINOv3 outputs, four terminal latents and two occupancy grids out through stdio, and audits the resulting GLB. Only the exact transparent tea caddy PNG and the original preset are accepted. The trace helper is inactive on a normal worker. It transfers completed tensors to CPU before widening them to float32 for storage, leaves the inference graph's precision choices intact and uses no writable host mounts. The transfer changes timing. Exclude this run from performance comparisons.
+
+```powershell
+$mesh = .\scripts\Get-MeshDebugBinary.ps1
+.\scripts\Test-CaddyTrace.ps1 -Run capture01 -ReferenceMachine $machine
+.\scripts\Test-CaddyTrace.ps1 -Run capture01 -CheckOnly
+$ref = '.scratch/caddy-trace-capture01/capture'
+$probes = ".scratch/native-worker-$case/probes"
+& $mesh --output-format json model compare-trace --reference $ref --probes $probes
+& $mesh --output-format json model compare-trace --reference $ref --occupancy "$probes/occupancy-32.u8"
+```
+
+A capture is complete only after the final `trace.json` manifest appears. It records the image ID, weights manifest digest, recipe, measured GPU stages, GLB digest and the original shape, transfer size, dtype, runtime version and digest of each tensor. The SDK offers `Client::trace_caddy`, `TraceComparison::measure`, `TraceStepComparison::measure` and `TraceStepComparison::grid`. The compare commands operate on saved local files. A full comparison verifies each terminal checkpoint against its own conditioning, grid and shape inputs. Use `--checkpoint step-NN.json` in place of `--probes` to require the exact captured inputs for a single stage. A production trace is an observation. It does not replace the controlled numerical tolerances above.
+
+The first instrumented prediction used the original Turbo Hybrid preset at seed 42. The result had 20,000 triangles, two embedded 1024 × 1024 maps, one connected component and no topology flags. Its private peak reserve was 16,140 MiB. Relative to the archived reference, front, side and rear IoU were 0.9994336, 0.9995791 and 0.9996114. Mean absolute RGB errors were 1.081498, 0.818738 and 0.809995 on the 0–255 scale.
+
+| Terminal output | Compared values | RMS difference vs native CUDA | Peak difference | Cosine similarity |
+| --- | ---: | ---: | ---: | ---: |
+| DINOv3 512 | 1,053,696 | 0.000001986 | 0.00005245 | > 0.99999999 |
+| DINOv3 1024 | 4,199,424 | 0.000002454 | 0.00019789 | > 0.99999999 |
+| Structure, first 8 channels | 32,768 | 0.035217 | 1.46696 | 0.997250 |
+| Structure, 24 padding channels | 98,304 | 0.00002538 | 0.00011730 | > 0.99999999 |
+| 512 shape | 104,608 | 0.381610 | 3.10670 | 0.913205 |
+| 1024 shape | 423,712 | 0.469837 | 4.89319 | 0.852108 |
+| Texture | 423,712 | 0.544488 | 6.75119 | 0.839104 |
+
+The first substantial difference appeared during structure sampling. At 32³ the isolated reference had 3,280 occupied cells, including all 3,269 native cells. The first different XYZ coordinate was (6, 12, 25). At 64³ they shared 13,241 cells out of a union of 13,650. The reference contained 13,469 and the native job contained 13,422. The first different coordinate was (10, 27, 7). Native CPU gave the same mask counts. The sparse comparisons align corresponding occupied cells in XYZ order independently for each channel. Different masks change noise assignment and conditioning downstream. These later comparisons cannot identify a specific kernel as the source of a discrepancy.
+
+### Native decoding of the reference latents
+
+The captured masks exceed both CUDA decoder input bounds. The guarded CUDA cascade refused 3,280 input cells before loading weights. Run the one-thread float32 CPU decoder explicitly to preserve the full input. The cascade measurement is separate. Both fine decoders use the original reference 64³ mask, so even a cascade mismatch cannot shift the rows.
+
+```powershell
+.\scripts\Test-CudaDecoders.ps1 -Cpu -TraceRun capture01 -Run controlled01
+.\scripts\Test-CudaDecoders.ps1 -Cpu -TraceRun capture01 -Run controlled01 -CheckOnly
+$decoded = '.scratch/cpu-decoders-controlled01'
+& $mesh --output-format json model compare-trace --reference $ref --occupancy "$decoded/cascade/occupancy-64.u8"
+& $mesh --output-format json model assemble --surface "$decoded/surface" --appearance "$decoded/texture" --triangles 20000 --texture 1024 --remesh 128 --output "$decoded/native.glb"
+```
+
+The native cascade on the reference coarse mask and shape latent matched all 262,144 mask bytes at 64³. All 13,469 occupied cells matched.

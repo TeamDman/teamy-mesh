@@ -1,6 +1,7 @@
 pub mod admission;
 pub mod assemble;
 pub mod compare;
+pub mod compare_trace;
 pub mod decode;
 pub mod encode;
 pub mod inspect;
@@ -10,4 +11,5 @@ pub mod reserve;
 pub mod sample;
 pub mod schedule;
 pub mod structure;
+pub mod trace;
 pub use model_cli::ModelArgs;

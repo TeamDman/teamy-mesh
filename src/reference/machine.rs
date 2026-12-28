@@ -13,7 +13,7 @@ use std::thread;
 use std::time::Duration;
 use teamy_cancellation::CancellationScope;
 
-const IMAGE: &str = "f9bcc7bf7b9bf2e6bfadb650b39e89d2e4fb3845ae041bd203dadfc598452c0f";
+pub(super) const IMAGE: &str = "f9bcc7bf7b9bf2e6bfadb650b39e89d2e4fb3845ae041bd203dadfc598452c0f";
 
 #[derive(Debug, Clone)]
 pub(super) struct Machine {
@@ -197,7 +197,11 @@ impl Machine {
             IMAGE,
             "-u",
             "-c",
-            include_str!("../../reference/resident.py"),
+            concat!(
+                include_str!("../../reference/caddy_trace.py"),
+                "\n",
+                include_str!("../../reference/resident.py")
+            ),
         ]);
         Ok(command)
     }

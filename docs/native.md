@@ -96,7 +96,7 @@ Each native pass has a measured private allocator peak and a hard cap derived fr
 
 | `model admission --native-stage` | Measured peak MiB | Allocator cap MiB | Cold free MiB before additional reservations |
 | --- | ---: | ---: | ---: |
-| `dino` | 1,610 | 2,304 | 6,046 |
+| `dino` | 1,614 | 2,304 | 6,046 |
 | `structure` | 2,890 | 4,096 | 7,838 |
 | `decode-structure` | 580 | 1,024 | 4,766 |
 | `shape512` | 2,900 | 4,096 | 7,838 |
@@ -141,6 +141,10 @@ The first native job in each retry chain owns up to four private `flow-<stage>.r
 
 A retry recomputes image conditioning and dependent decoder inputs. It validates the stage, device, model digest, precision, effective seed, conditioning, masks, shape dependency, size, finiteness and latent digest before using any stored step. A complete pass skips the corresponding network. An incomplete pass reports the remaining block count and continues with the next step. A corrupt packet fails the retry with a diagnostic. Use a fresh submission to regenerate from scratch. An interrupted block or decoder restarts from its preceding committed boundary.
 
+## Production tensor diagnostics
+
+[Compare complete or individual stages](qualification.md#isolating-differences-from-the-production-reference) from the pinned synthetic caddy. A dedicated `model trace` session uses the normal host lease, admission gates, guarded reference and cancellation. The SDK identifies all eight tensors by an ordered manifest. `model compare-trace` validates the stored payloads and the checkpoint lineage without starting the model. A missing or nonfinite value is an error. The comparison reports measurements and grid overlap without declaring a tolerance from one prediction.
+
 ## Isolated Python reference
 
 The reference path is explicitly selected with `worker start --backend reference`. Windows, an already running rootless WSL Podman connection and immutable local image `f9bcc7bf7b9bf2e6bfadb650b39e89d2e4fb3845ae041bd203dadfc598452c0f` are required. Mesh uses `--pull=never`, no network, a read-only root, an unprivileged user, dropped capabilities, disabled privilege escalation and a bounded process count. Only the selected files and required driver components are mounted read-only. The GPU worker passes `/dev/dxg`. CPU probes omit GPU devices. Python is executed only inside that image. Job data travels over the container streams.
@@ -164,6 +168,6 @@ The driver reading already reflects resident apps. Use `model reserve --mib 512 
 
 New reference results record the isolated PyTorch allocator at the beginning and peak of each timed stage. The incremental reserve is the peak minus the starting reservation. The outer export measurement includes nested operations. Account for this overlap when inspecting measurements. These figures exclude other software and allocations outside PyTorch. In particular, an incremental zero can mean that existing cached blocks were sufficient. The current guard retains the historical envelope until new measurements are independently qualified.
 
-A running Steam app or a recognized game window defers work. The guard checks the foreground immediately and scans visible top-level windows at most once a second per checking thread. Its local heuristic uses executable origins and window classes, reads no titles, sends no input and changes no focus. Transcriber and common launchers are excluded. Neither GPU utilization nor total occupied memory alone implies gaming. Pressure or game activity releases Mesh’s own reference session. Stop targets only its uniquely named container. Unconfirmed cleanup retires the worker and surfaces the error. Keep other GPU users running. For long CPU work, retry after gaming ends.
+A running Steam app or a recognized game window defers work. The guard checks the foreground immediately and scans visible top-level windows at most once a second per checking thread. A detached process can have no readable foreground window. In that case Mesh also checks executable origins from a read-only process snapshot. Individual inaccessible system processes can remain unidentified. Its local heuristic uses executable origins and window classes, reads no titles, sends no input and changes no focus. Transcriber and common launchers are excluded. Neither GPU utilization nor total occupied memory alone implies gaming. Pressure or game activity releases Mesh’s own reference session. Stop targets only its uniquely named container. Unconfirmed cleanup retires the worker and surfaces the error. Keep other GPU users running. For long CPU work, retry after gaming ends.
 
 The reference export choices invoke the pinned Python pipeline. Its `native` exporter is the upstream option. The Rust exporter is named `rust`. Reconstruction and material baking use independent algorithms. Similar silhouettes or low per-stage numerical errors cannot establish lossless equivalence of generated meshes.

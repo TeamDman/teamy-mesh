@@ -1,4 +1,10 @@
 //! Local Mesh SDK. The consumer needs no desktop, model, Python or GPU library.
+pub use crate::reference::CaddyTrace;
+pub use crate::reference::GridOverlap;
+pub use crate::reference::TraceComparison;
+pub use crate::reference::TraceMetrics;
+pub use crate::reference::TracePart;
+pub use crate::reference::TraceStepComparison;
 mod preset;
 pub use preset::Preset;
 mod backend;

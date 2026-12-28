@@ -5,6 +5,7 @@ use super::gpu_lease::GpuLease;
 use super::machine::Machine;
 use super::process::probe;
 use super::request::Request;
+use super::trace_set::TraceSet;
 use crate::sdk::Client;
 use crate::sdk::Configuration;
 use crate::sdk::GpuStageMemory;
@@ -69,7 +70,7 @@ fn receive(input: impl Read, tx: &SyncSender<Frame>) -> Result<()> {
             "Invalid reference timing"
         );
         ensure!(
-            event.phase == "result" || event.length.is_none(),
+            event.phase == "result" || event.phase == "caddy trace" || event.length.is_none(),
             "Unexpected payload for a stage event"
         );
         ensure!(
@@ -82,7 +83,23 @@ fn receive(input: impl Read, tx: &SyncSender<Frame>) -> Result<()> {
             "Invalid reference GPU stage memory"
         );
         let mut bytes = Vec::new();
-        if event.phase == "result" {
+        if let Some(part) = &event.trace_part {
+            ensure!(
+                event.phase == "caddy trace"
+                    && event.gate_reserved_mib.is_none()
+                    && event.error.is_none()
+                    && event.worker_ms.is_none()
+                    && event.warm.is_none()
+                    && event.stages.is_empty(),
+                "Invalid trace metadata"
+            );
+            part.check_frame(event.length)?;
+            bytes.try_reserve_exact(part.size)?;
+            bytes.resize(part.size, 0);
+            reader.read_exact(&mut bytes)?;
+        } else if event.phase == "caddy trace" {
+            bail!("Missing caddy trace descriptor");
+        } else if event.phase == "result" {
             let length = event.length.ok_or_else(|| eyre!("Missing output length"))?;
             ensure!(
                 (28..=512 * 1024 * 1024).contains(&length),
@@ -181,6 +198,17 @@ impl Session {
         reporter: &Reporter,
         cancel: &CancellationScope,
     ) -> Result<Artifact> {
+        self.exchange(settings, source, |name| reporter.stage(name), None, cancel)
+    }
+
+    pub(super) fn exchange(
+        &mut self,
+        settings: Settings,
+        source: &[u8],
+        mut progress: impl FnMut(&str) -> Result<()>,
+        mut capture: Option<&mut TraceSet>,
+        cancel: &CancellationScope,
+    ) -> Result<Artifact> {
         self.lease.monitor(cancel)?;
         ensure!(
             source.len() <= 256 * 1024 * 1024,
@@ -189,11 +217,12 @@ impl Session {
         let header = Request {
             settings,
             length: source.len(),
+            trace_caddy: capture.is_some(),
         };
         let mut frame = facet_json::to_string(&header)?.into_bytes();
         frame.push(b'\n');
         frame.extend_from_slice(source);
-        reporter.stage("sending image")?;
+        progress("sending image")?;
         let tx = self
             .send
             .as_ref()
@@ -207,6 +236,14 @@ impl Session {
                     let (event, bytes) = result.wrap_err_with(|| self.diagnostic.message())?;
                     if let Some(error) = event.error {
                         bail!("Reference error: {error}");
+                    }
+                    if let Some(part) = event.trace_part {
+                        let trace = capture
+                            .as_deref_mut()
+                            .ok_or_else(|| eyre!("Unsolicited reference capture"))?;
+                        progress(&format!("checking {}", part.name))?;
+                        trace.push(part, bytes, cancel)?;
+                        continue;
                     }
                     if event.phase == "result" {
                         tracing::info!(stages=?event.stages,warm=?event.warm,worker_ms=?event.worker_ms,"Reference generation finished");
@@ -230,7 +267,7 @@ impl Session {
                             eyre!("Reference gate channel unavailable: {error}")
                         })?;
                     }
-                    reporter.stage(&event.phase)?;
+                    progress(&event.phase)?;
                 }
                 Err(RecvTimeoutError::Timeout) => {}
                 Err(RecvTimeoutError::Disconnected) => {
@@ -324,6 +361,9 @@ mod tests {
             r#"{"phase":"result","length":536870913}"#,
             r#"{"phase":"result","length":28}"#,
             r#"{"phase":"loading","length":99}"#,
+            r#"{"phase":"caddy trace","length":28}"#,
+            r#"{"phase":"caddy trace","length":268435456,"trace_part":{"name":"structure","shape":[32,4096],"dtype":"torch.float32","size":268435456,"sha256":"invalid","torch_version":"2.11.0+cu128"}}"#,
+            r#"{"phase":"result","length":28,"trace_part":{"name":"x","shape":[1],"dtype":"x","size":1,"sha256":"invalid","torch_version":"2.11.0+cu128"}}"#,
             r#"{"phase":"loading","stages":{"bad":-1.5}}"#,
             r#"{"phase":"loading","gpu_stages":[{"stage":"x","reserved_before_bytes":0,"peak_reserved_bytes":0,"incremental_reserved_bytes":0,"allocated_before_bytes":0,"peak_allocated_bytes":0}]}"#,
             r#"{"phase":"result","length":28,"gpu_stages":[{"stage":"x","reserved_before_bytes":8,"peak_reserved_bytes":24,"incremental_reserved_bytes":17,"allocated_before_bytes":1,"peak_allocated_bytes":4}]}"#,

@@ -1,12 +1,9 @@
 use super::comparison::values;
 use crate::file_io;
-use crate::model::Precision;
-use crate::model::Stage;
-use crate::sdk::Variant;
+use crate::model::SampleCheckpoint;
 use eyre::Result;
 use eyre::WrapErr;
 use eyre::ensure;
-use facet::Facet;
 use sha2::Digest;
 use sha2::Sha256;
 use std::path::Path;
@@ -14,26 +11,6 @@ use std::path::PathBuf;
 use teamy_cancellation::CancellationScope;
 use teamy_cancellation::CancellationToken;
 
-/// The metadata is written last. An interrupted tensor transfer is never a checkpoint.
-/// Each descriptor refers only to the adjacent .f32 file with the same stem.
-#[derive(Debug, Clone, PartialEq, Eq, Facet)]
-pub struct SampleCheckpoint {
-    pub format: u32,
-    pub stage: Stage,
-    pub variant: Variant,
-    pub seed: u32,
-    pub precision: Precision,
-    /// A CUDA checkpoint must never be resumed on the CPU, or vice versa.
-    #[facet(default)]
-    pub cuda: bool,
-    pub conditioning_sha256: String,
-    pub occupancy_sha256: Option<String>,
-    pub shape_sha256: Option<String>,
-    pub weights_sha256: String,
-    pub tokens: usize,
-    pub completed: usize,
-    pub latent_sha256: String,
-}
 impl SampleCheckpoint {
     pub(super) fn read(&self, path: &Path, cancel: &CancellationScope) -> Result<(usize, Vec<u8>)> {
         ensure!(
@@ -116,6 +93,9 @@ impl SampleCheckpoint {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::model::Precision;
+    use crate::model::Stage;
+    use crate::sdk::Variant;
     use std::fs;
 
     #[test]

@@ -103,6 +103,11 @@ def run():
         data = sys.stdin.buffer.read(length)
         if len(data) != length:
             raise EOFError("Truncated input")
+        tracing = job.get("trace_caddy", False)
+        if tracing:
+            if tracing is not True or models is not None:
+                raise ValueError("Only a cold caddy capture is supported")
+            validate_trace(data, args)
         start = time.perf_counter()
         source.write_bytes(data)
         del data
@@ -116,7 +121,8 @@ def run():
                 raise ValueError("Variant mismatch on the resident worker")
             import torch
             import engine
-            with torch.inference_mode():
+            capture = caddy_capture() if tracing else contextlib.nullcontext()
+            with torch.inference_mode(), capture:
                 timings = {}
                 stats = engine.generate(models, source, output, args, timings)
                 torch.cuda.synchronize()

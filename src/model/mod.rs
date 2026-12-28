@@ -13,6 +13,8 @@ pub use attention::Attention;
 pub use decode_target::DecodeTarget;
 mod euler_step;
 mod index;
+mod sample_checkpoint;
+pub use sample_checkpoint::SampleCheckpoint;
 mod schedule;
 mod stage;
 pub use euler_step::EulerStep;

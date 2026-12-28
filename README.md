@@ -53,7 +53,14 @@ The development cache is discovered in `teamy-docs\.scratch\trellis`. To select 
 
 For experimental native acceleration on the RTX 4090, select **Start CUDA worker** or `worker start --backend native-cuda`. This uses the [Rust CUDA path](docs/native.md#native-cuda-sampling) for four Turbo sampling stages and three sparse decoder passes. Image encoding, dense structure decoding and GLB export stay on the CPU. Each device pass releases its context before the next one starts. Build the optional worker above with the cached LibTorch 2.11.0+cu128 distribution and an existing `CUDA_PATH` pointing to the local toolkit headers to enable the allocator limit. The CPU worker can build without those headers.
 
-Before selecting either GPU option, run `& $mesh --output-format json model admission --variant turbo --exporter hybrid`. This samples the GPU and checks the shared reservation without starting Podman or loading weights. The [memory calculation](docs/native.md#gpu-admission) accounts for live allocations, including Transcriber. Selecting the CPU backend is explicit.
+Check the intended GPU option before submitting. Each command samples the board and checks the shared reservation without starting Podman or loading weights.
+
+```powershell
+& $mesh --output-format json model admission --native-stage pipeline
+& $mesh --output-format json model admission --variant turbo --exporter hybrid
+```
+
+The native CUDA path needs 8,862 MiB free before additional reservations. The isolated Turbo Hybrid path needs 20,294 MiB. Both [budgets](docs/native.md#gpu-admission) include a 2 GiB reserve and account for live applications such as Transcriber. A detached worker checks game process origins when the foreground is unavailable. A [native CUDA repeat](docs/qualification.md#native-repeat-with-enforced-allocator-ceilings) took 418 seconds and reproduced the same native 20,000-triangle GLB. The experimental CUDA route stops on inputs exceeding its tested cell bounds. A different seed or source can trigger that limit. Select CPU execution explicitly.
 
 Models are loaded on demand. Idle release drops the resident weights and CPU decode cache. A different variant releases the previous model before loading another. Run `worker stop` to stop your selected worker. Use a separate `TEAMY_MESH_HOME` for isolated tests. That directory contains local configuration, job records, selected input copies, native retry checkpoints, logs and retained results. Keep it private.
 

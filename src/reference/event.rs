@@ -1,3 +1,4 @@
+use super::trace_part::TracePart;
 use crate::sdk::GpuStageMemory;
 use facet::Facet;
 use std::collections::BTreeMap;
@@ -5,6 +6,8 @@ use std::collections::BTreeMap;
 #[derive(Debug, Facet)]
 pub(super) struct Event {
     pub phase: String,
+    #[facet(default)]
+    pub trace_part: Option<TracePart>,
     #[facet(default)]
     pub length: Option<usize>,
     #[facet(default)]

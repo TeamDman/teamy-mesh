@@ -82,8 +82,8 @@ pub(crate) fn game_check() -> Result<()> {
         "A Steam app is running. Mesh has deferred generation"
     );
     ensure!(
-        !super::foreground::game_window()?,
-        "Game window active. Mesh has deferred generation"
+        !super::foreground::game_activity()?,
+        "Game activity detected. Mesh has deferred generation"
     );
     Ok(())
 }
