@@ -1,5 +1,8 @@
 //! Pinned local safetensors inventory and optional native inference.
 mod attention;
+mod comparison;
+pub use comparison::DecodeComparison;
+pub use comparison::SampleError;
 mod dino_storage;
 pub use dino_storage::DinoStorage;
 mod decode_report;

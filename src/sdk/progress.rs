@@ -47,10 +47,15 @@ impl Progress {
     )]
     pub fn label(&self) -> String {
         let mut s = format!(
-            "{} / {} items",
+            "{} / {} {}",
             self.items_done,
             self.items_total
                 .map_or_else(|| "?".to_owned(), |n| n.to_string()),
+            if self.items_total == Some(1) {
+                "item"
+            } else {
+                "items"
+            },
         );
         if self.bytes_done > 0 || self.bytes_total.is_some() {
             s.push_str("   ·   ");

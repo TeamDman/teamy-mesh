@@ -34,7 +34,7 @@ impl Settings {
     #[must_use]
     pub const fn for_backend(mut self, backend: Backend) -> Self {
         match (backend, self.exporter) {
-            (Backend::NativeCpu, _) => self.exporter = Exporter::Rust,
+            (Backend::NativeCpu | Backend::NativeCuda, _) => self.exporter = Exporter::Rust,
             (Backend::Reference, Exporter::Rust) => self.exporter = Exporter::Hybrid,
             _ => {}
         }
@@ -51,7 +51,11 @@ impl Settings {
         );
         ensure!(
             self.for_backend(backend).exporter == self.exporter,
-            "Choose --exporter rust for native-cpu, or hybrid, native or voyager for reference"
+            "Choose --exporter rust for native workers, or hybrid, native or voyager for reference"
+        );
+        ensure!(
+            backend != Backend::NativeCuda || self.variant == Variant::Turbo,
+            "Native CUDA supports Turbo weights only. Select Turbo or switch to native-cpu"
         );
         if self.exporter == Exporter::Rust {
             AssemblyRequest::check_budget(self.triangles, self.texture, self.remesh)?;
@@ -100,6 +104,14 @@ mod tests {
         let gpu = Settings::default();
         let cpu = gpu.for_backend(Backend::NativeCpu);
         assert_eq!(cpu.exporter, Exporter::Rust);
+        assert_eq!(gpu.for_backend(Backend::NativeCuda), cpu);
+        assert_eq!(cpu.validate_for(Backend::NativeCuda)?, cpu);
+        let _ = Settings {
+            variant: Variant::Stock,
+            ..cpu
+        }
+        .validate_for(Backend::NativeCuda)
+        .expect_err("no stock CUDA qualification");
         let _ = cpu
             .validate_for(Backend::Reference)
             .expect_err("GPU cannot run the Rust exporter");

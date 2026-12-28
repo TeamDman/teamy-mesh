@@ -7,9 +7,9 @@ $ErrorActionPreference='Stop'
 if (Get-ItemPropertyValue -LiteralPath 'HKCU:\Software\Valve\Steam' -Name RunningAppID -ErrorAction SilentlyContinue) {
     throw 'A Steam app is running. Deferring the CPU probe.'
 }
-$pattern='\\steamapps\\common\\|\\XboxGames\\|\\Epic Games\\(?!Launcher\\)|-Win64-Shipping\.exe$'
+$pattern='\\steamapps\\common\\|\\XboxGames\\|\\GOG Games\\|\\Riot Games\\|\\\.minecraft\\|\\Epic Games\\(?!Launcher\\)|-Win64-Shipping\.exe$'
 $game=Get-Process | Where-Object {
     $_.MainWindowHandle -ne 0 -and $_.Path -match $pattern -and
-    $_.ProcessName -notin 'steam','steamwebhelper','EpicGamesLauncher','teamy-transcriber'
+    $_.ProcessName -notin 'steam','steamwebhelper','EpicGamesLauncher','GOGGalaxy','GalaxyClient','teamy-transcriber'
 } | Select-Object -First 1
 if ($game) {throw 'A game window is active. Deferring the CPU probe.'}

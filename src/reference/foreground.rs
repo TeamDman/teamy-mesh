@@ -1,5 +1,15 @@
-//! Read only the foreground executable's origin and class locally. Never retain
+//! Check window classes and executable origins with read-only access. Never retain
 //! or log names, titles, process arguments, image data or window handles.
+#[cfg(windows)]
+use std::cell::Cell;
+#[cfg(windows)]
+use std::time::Duration;
+#[cfg(windows)]
+use std::time::Instant;
+#[cfg(windows)]
+use windows::Win32::Foundation::HWND;
+#[cfg(windows)]
+use windows::Win32::Foundation::LPARAM;
 #[cfg(windows)]
 use windows::Win32::System::Threading::OpenProcess;
 #[cfg(windows)]
@@ -9,11 +19,17 @@ use windows::Win32::System::Threading::PROCESS_QUERY_LIMITED_INFORMATION;
 #[cfg(windows)]
 use windows::Win32::System::Threading::QueryFullProcessImageNameW;
 #[cfg(windows)]
+use windows::Win32::UI::WindowsAndMessaging::EnumWindows;
+#[cfg(windows)]
 use windows::Win32::UI::WindowsAndMessaging::GetClassNameW;
 #[cfg(windows)]
 use windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow;
 #[cfg(windows)]
 use windows::Win32::UI::WindowsAndMessaging::GetWindowThreadProcessId;
+#[cfg(windows)]
+use windows::Win32::UI::WindowsAndMessaging::IsWindowVisible;
+#[cfg(windows)]
+use windows::core::BOOL;
 #[cfg(windows)]
 use windows::core::Owned;
 #[cfg(windows)]
@@ -45,13 +61,46 @@ fn game_origin(path: &str, class: &str) -> bool {
 }
 
 #[cfg(windows)]
-pub(super) fn game_window() -> bool {
-    // SAFETY: Borrow the current foreground HWND for read-only queries. No
-    // window ownership, input events, focus commands or callbacks are involved.
+pub(super) fn game_window() -> eyre::Result<bool> {
+    // SAFETY: This borrowed HWND is only used for immediate read-only queries.
     let window = unsafe { GetForegroundWindow() };
-    if window.is_invalid() {
-        return false;
+    if !window.is_invalid() && is_game(window) {
+        return Ok(true);
     }
+    // A game can continue presenting behind another foreground app. Bound
+    // the scan cost during a burst of block-level cancellation checks.
+    thread_local! {
+        static CHECKED: Cell<Option<(Instant,bool)>> = const {Cell::new(None)};
+    }
+    CHECKED.with(|recent| {
+        if let Some((at, found)) = recent.get()
+            && at.elapsed() < Duration::from_secs(1)
+        {
+            return Ok(found);
+        }
+        let mut found = false;
+        // SAFETY: EnumWindows is synchronous. The callback borrows this
+        // stack slot exclusively for the duration of each invocation.
+        unsafe { EnumWindows(Some(check_visible), LPARAM((&raw mut found) as isize)) }?;
+        recent.set(Some((Instant::now(), found)));
+        Ok(found)
+    })
+}
+
+#[cfg(windows)]
+unsafe extern "system" fn check_visible(window: HWND, data: LPARAM) -> BOOL {
+    // SAFETY: Only game_window calls this callback. Its stack slot stays
+    // valid and is not accessed elsewhere until EnumWindows returns.
+    let found = unsafe { &mut *(data.0 as *mut bool) };
+    // SAFETY: The enumerator supplies a borrowed top-level window handle.
+    if !*found && unsafe { IsWindowVisible(window) }.as_bool() {
+        *found = is_game(window);
+    }
+    BOOL(1)
+}
+
+#[cfg(windows)]
+fn is_game(window: HWND) -> bool {
     let mut pid = 0;
     let mut buffer = [0_u16; 128];
     // SAFETY: The class buffer and DWORD are writable for the duration of each
@@ -103,6 +152,12 @@ mod tests {
         assert!(game_origin(r"F:\SteamApps\common\Test\game.exe", ""));
         assert!(game_origin("D:/demo-Win64-Shipping.exe", ""));
         assert!(game_origin("", "UnityWndClass"));
+        assert!(game_origin("G:/XboxGames/Racing/game.exe", ""));
+        assert!(game_origin("G:/GOG Games/Roleplay/game.exe", ""));
+        assert!(!game_origin(
+            "G:/SteamApps/common/Tools/teamy-transcriber.exe",
+            "UnrealWindow"
+        ));
         assert!(!game_origin(r"C:\apps\teamy-transcriber.exe", ""));
         assert!(!game_origin(
             "C:/Epic Games/Launcher/Portal/EpicGamesLauncher.exe",

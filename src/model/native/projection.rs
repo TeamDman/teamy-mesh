@@ -1,6 +1,5 @@
 use super::Weights;
 use eyre::Result;
-use tch::Device;
 use tch::Kind;
 use tch::Tensor;
 use teamy_cancellation::CancellationScope;
@@ -32,7 +31,7 @@ impl Projection {
         }
         let output = Tensor::f_zeros(
             [batch, tokens, self.weight.size2()?.0],
-            (input.f_kind()?, Device::Cpu),
+            (input.f_kind()?, input.device()),
         )?;
         for at in (0..tokens).step_by(1024) {
             cancel.bail_if_cancelled()?;

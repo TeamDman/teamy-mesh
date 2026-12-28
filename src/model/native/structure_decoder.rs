@@ -2,6 +2,7 @@ use super::StructureLatent;
 use super::StructureReport;
 use super::StructureVolume;
 use super::Weights;
+use super::cuda_pass::CudaPass;
 use super::structure_volume::occupancy;
 use crate::model::Precision;
 use crate::model::Role;
@@ -15,6 +16,7 @@ use std::fmt;
 use std::fs::File;
 use std::sync::Arc;
 use std::time::Instant;
+use tch::Device;
 use tch::Kind;
 use tch::Tensor;
 use tch::no_grad;
@@ -52,11 +54,21 @@ impl StructureDecoder {
         cancel: &CancellationScope,
     ) -> Result<Self> {
         cancel.bail_if_cancelled()?;
-        let weights = Weights::load(
+        Self::load_on(client, lease, observe, None, cancel)
+    }
+    fn load_on(
+        client: &Client,
+        lease: Arc<File>,
+        observe: impl FnMut(&Progress),
+        pass: Option<&CudaPass>,
+        cancel: &CancellationScope,
+    ) -> Result<Self> {
+        let weights = Weights::load_on(
             &client.configuration()?,
             Role::Shape,
             "struct_dec.",
             observe,
+            pass,
             cancel,
         )?;
         ensure!(
@@ -69,6 +81,41 @@ impl StructureDecoder {
         })
     }
 
+    /// Evaluate the f32 convolutions in a private CUDA pass. The mask still
+    /// uses the CPU's exact sign threshold and pooling order.
+    ///
+    /// # Errors
+    /// Requires the guarded CUDA environment, a free profile and uninterrupted
+    /// admission. Device memory and the model lease are released before return.
+    pub fn run_cuda_once(
+        client: &Client,
+        latent: &StructureLatent,
+        side: u32,
+        mut observe: impl FnMut(&Progress),
+        cancel: &CancellationScope,
+    ) -> Result<StructureVolume> {
+        cancel.bail_if_cancelled()?;
+        ensure!(matches!(side, 32 | 64), "Choose a 32 or 64 voxel side");
+        let lease = Arc::new(client.model_lease()?);
+        let mut pass = CudaPass::start(client, cancel)?;
+        pass.before("structure decoder parameter read", cancel)?;
+        let mut decoder = Self::load_on(
+            client,
+            Arc::clone(&lease),
+            &mut observe,
+            Some(&pass),
+            cancel,
+        )?;
+        pass.before("structure decoder device transfer", cancel)?;
+        decoder.weights.move_to_cuda(&mut pass, cancel)?;
+        pass.before("structure decoder evaluation", cancel)?;
+        let mut result =
+            decoder.decode_on(latent, side, Precision::F32, observe, Some(&pass), cancel)?;
+        drop(decoder);
+        result.report.gpu_stage = Some(pass.finish("DecodeStructure".to_owned())?);
+        Ok(result)
+    }
+
     /// # Errors
     /// Accepts 32 or 64 for the occupancy side. Propagates tensor errors and cancellation.
     pub fn decode(
@@ -76,7 +123,19 @@ impl StructureDecoder {
         latent: &StructureLatent,
         side: u32,
         precision: Precision,
+        observe: impl FnMut(&Progress),
+        cancel: &CancellationScope,
+    ) -> Result<StructureVolume> {
+        self.decode_on(latent, side, precision, observe, None, cancel)
+    }
+
+    fn decode_on(
+        &self,
+        latent: &StructureLatent,
+        side: u32,
+        precision: Precision,
         mut observe: impl FnMut(&Progress),
+        pass: Option<&CudaPass>,
         cancel: &CancellationScope,
     ) -> Result<StructureVolume> {
         ensure!(matches!(side, 32 | 64), "Choose a 32 or 64 voxel side");
@@ -89,6 +148,9 @@ impl StructureDecoder {
         observe(&progress);
         let mut step = |stage: &str| -> Result<()> {
             cancel.bail_if_cancelled()?;
+            if let Some(gpu) = pass {
+                gpu.block(cancel)?;
+            }
             progress.items_done += 1;
             progress.phase = format!("structure · {stage}");
             progress.measure(start.elapsed());
@@ -99,26 +161,30 @@ impl StructureDecoder {
             cancel.bail_if_cancelled()?;
             // StructureLatent enforces exactly eight contiguous 16³ float32 channels.
             let input = Tensor::f_from_data_size(latent.bytes(), &[1, 8, 16, 16, 16], Kind::Float)?
-                .f_to_kind(precision.kind())?;
-            let mut state = self.conv(&input, "input_layer", cancel)?;
+                .f_to_kind(precision.kind())?
+                .f_to_device(self.weights.get("input_layer.weight")?.device())?;
+            let mut state = self.conv(&input, "input_layer", pass, cancel)?;
             step("input projection")?;
             for index in 0..2 {
                 let name = format!("middle_block.{index}");
-                state = self.residual(&state, &name, cancel)?;
+                state = self.residual(&state, &name, pass, cancel)?;
                 step(&name)?;
             }
             for index in 0..8 {
                 let name = format!("blocks.{index}");
                 state = if matches!(index, 2 | 5) {
-                    shuffle(&self.conv(&state, &format!("{name}.conv"), cancel)?)?
+                    shuffle(&self.conv(&state, &format!("{name}.conv"), pass, cancel)?)?
                 } else {
-                    self.residual(&state, &name, cancel)?
+                    self.residual(&state, &name, pass, cancel)?
                 };
                 step(&name)?;
             }
             let activated = self.activate(&state, "out_layer.0")?;
-            let result = self.conv(&activated, "out_layer.2", cancel)?;
-            Ok(result.f_to_kind(Kind::Float)?.f_contiguous()?)
+            let result = self.conv(&activated, "out_layer.2", pass, cancel)?;
+            Ok(result
+                .f_to_kind(Kind::Float)?
+                .f_contiguous()?
+                .f_to_device(Device::Cpu)?)
         })?;
         ensure!(
             output.size() == [1, 1, 64, 64, 64],
@@ -130,6 +196,7 @@ impl StructureDecoder {
         let occupied = occupancy.iter().copied().map(u32::from).sum();
         step("occupancy")?;
         let report = StructureReport {
+            gpu_stage: None,
             weights: self.weights.report.clone(),
             precision,
             latent_sha256: format!("{:x}", Sha256::digest(latent.bytes())),
@@ -150,12 +217,18 @@ impl StructureDecoder {
             occupancy,
         })
     }
-    fn residual(&self, input: &Tensor, name: &str, cancel: &CancellationScope) -> Result<Tensor> {
+    fn residual(
+        &self,
+        input: &Tensor,
+        name: &str,
+        pass: Option<&CudaPass>,
+        cancel: &CancellationScope,
+    ) -> Result<Tensor> {
         let a = self.activate(input, &format!("{name}.norm1"))?;
-        let first = self.conv(&a, &format!("{name}.conv1"), cancel)?;
+        let first = self.conv(&a, &format!("{name}.conv1"), pass, cancel)?;
         cancel.bail_if_cancelled()?;
         let b = self.activate(&first, &format!("{name}.norm2"))?;
-        let second = self.conv(&b, &format!("{name}.conv2"), cancel)?;
+        let second = self.conv(&b, &format!("{name}.conv2"), pass, cancel)?;
         Ok(input.f_add(&second)?)
     }
     fn activate(&self, input: &Tensor, name: &str) -> Result<Tensor> {
@@ -174,7 +247,13 @@ impl StructureDecoder {
             .f_contiguous()?
             .f_silu()?)
     }
-    fn conv(&self, input: &Tensor, name: &str, cancel: &CancellationScope) -> Result<Tensor> {
+    fn conv(
+        &self,
+        input: &Tensor,
+        name: &str,
+        pass: Option<&CudaPass>,
+        cancel: &CancellationScope,
+    ) -> Result<Tensor> {
         cancel.bail_if_cancelled()?;
         let kind = input.f_kind()?;
         let weight = self
@@ -182,7 +261,7 @@ impl StructureDecoder {
             .get(&format!("{name}.weight"))?
             .f_to_kind(kind)?;
         let bias = self.weights.get(&format!("{name}.bias"))?.f_to_kind(kind)?;
-        conv3d(input, &weight, &bias, cancel)
+        conv3d(input, &weight, &bias, pass, cancel)
     }
 }
 
@@ -192,6 +271,7 @@ fn conv3d(
     input: &Tensor,
     weight: &Tensor,
     bias: &Tensor,
+    pass: Option<&CudaPass>,
     cancel: &CancellationScope,
 ) -> Result<Tensor> {
     let (outputs, inputs, x, y, z) = weight.size5()?;
@@ -203,7 +283,7 @@ fn conv3d(
     let padded = input.f_constant_pad_nd([0, 0, 0, 0, 1, 1])?;
     let mut slabs = Vec::new();
     for start in (0..depth).step_by(2) {
-        cancel.bail_if_cancelled()?;
+        CudaPass::tile(pass, start / 2, cancel)?;
         let slice = padded.f_narrow(2, start, (depth - start).min(2) + 2)?;
         slabs.push(slice.f_conv3d(weight, Some(bias), [1; 3], [0, 1, 1], [1; 3], 1)?);
     }
@@ -239,7 +319,7 @@ mod tests {
             let weight = Tensor::f_arange(162, options)?.f_reshape([3, 2, 3, 3, 3])?;
             let bias = Tensor::f_arange(3, options)?;
             let reference = input.f_conv3d(&weight, Some(&bias), [1; 3], [1; 3], [1; 3], 1)?;
-            let actual = conv3d(&input, &weight, &bias, &scope)?;
+            let actual = conv3d(&input, &weight, &bias, None, &scope)?;
             assert!(actual.f_equal(&reference)?);
             Ok(())
         })

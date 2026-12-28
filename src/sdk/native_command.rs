@@ -12,7 +12,7 @@ use std::path::Path;
 use std::path::PathBuf;
 use std::process::Command;
 
-/// Build the child environment only after an explicit native-cpu selection. GUI
+/// Build the child environment only after an explicit native worker selection. GUI
 /// and SDK callers never load a DLL, invoke Python or modify their own PATH.
 pub(crate) fn native_command(exe: &Path) -> Result<Command> {
     let binary = if cfg!(feature = "native-encoder") {
@@ -28,6 +28,7 @@ pub(crate) fn native_command(exe: &Path) -> Result<Command> {
     #[cfg(windows)]
     configure_windows(&mut command)?;
     command
+        .env_remove("TEAMY_MESH_CUDA_JOB")
         .env("CUDA_VISIBLE_DEVICES", "-1")
         .env("OMP_NUM_THREADS", "1")
         .env("MKL_NUM_THREADS", "1")

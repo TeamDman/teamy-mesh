@@ -142,7 +142,7 @@ fn source(
     ui.separator();
 }
 fn exporter_field(ui: &mut Ui, settings: &mut Settings, backend: Option<Backend>) {
-    if backend == Some(Backend::NativeCpu) {
+    if backend.is_some_and(Backend::native) {
         ui.horizontal(|ui| {
             ui.add_sized(
                 [75., 26.],
@@ -188,6 +188,9 @@ fn generation(ui: &mut Ui, settings: &mut Settings, backend: Option<Backend>) {
         &mut settings.variant,
         &[(Variant::Turbo, "Turbo"), (Variant::Stock, "Stock")],
     );
+    if backend == Some(Backend::NativeCuda) && settings.variant != Variant::Turbo {
+        ui.colored_label(WARN, "CUDA requires Turbo");
+    }
     exporter_field(ui, settings, backend);
     ui.horizontal(|ui| {
         ui.add_sized(
@@ -344,13 +347,13 @@ pub(super) fn draw(
         }
     } else if primary(
         &mut sidebar,
-        if state.worker.backend == Backend::NativeCpu {
-            "Generate on CPU"
-        } else {
-            "Generate mesh"
+        match state.worker.backend {
+            Backend::NativeCpu => "Generate on CPU",
+            Backend::NativeCuda => "Generate with CUDA",
+            _ => "Generate mesh",
         },
         width,
-        tab.resource.image.is_some(),
+        tab.resource.image.is_some() && state.settings_issue().is_none(),
     )
     .clicked()
     {

@@ -301,4 +301,17 @@ fn check_retained_revision(
             cancel,
         )
         .expect_err("tampered revision");
+    // A changed retained input must fail before the new revision reaches the queue.
+    let saved = c
+        .home()
+        .join("jobs")
+        .join(job.id.to_string())
+        .join("source");
+    let mut modified = input.to_vec();
+    modified.push(0);
+    fs::write(saved, modified).unwrap();
+    let error = c
+        .retry(&job.id, cancel)
+        .expect_err("changed retained input");
+    assert!(error.to_string().contains("retained input changed"));
 }

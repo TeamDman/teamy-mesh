@@ -7,12 +7,18 @@ pub enum Backend {
     #[default]
     Reference,
     NativeCpu,
+    NativeCuda,
     Inspect,
 }
 impl Backend {
     #[must_use]
     pub const fn generates(self) -> bool {
-        matches!(self, Self::Reference | Self::NativeCpu)
+        matches!(self, Self::Reference | Self::NativeCpu | Self::NativeCuda)
+    }
+
+    #[must_use]
+    pub const fn native(self) -> bool {
+        matches!(self, Self::NativeCpu | Self::NativeCuda)
     }
 
     #[must_use]
@@ -20,6 +26,7 @@ impl Backend {
         match self {
             Self::Reference => "reference",
             Self::NativeCpu => "native-cpu",
+            Self::NativeCuda => "native-cuda",
             Self::Inspect => "inspect",
         }
     }

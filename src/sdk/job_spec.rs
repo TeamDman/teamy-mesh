@@ -12,7 +12,7 @@ pub struct JobSpec {
     pub output: Option<PathBuf>,
     pub created_utc_ms: i64,
     pub generation: String,
-    /// The first submission in this explicit CPU retry chain. Independent
+    /// The first submission in this explicit native retry chain. Independent
     /// submissions always have separate checkpoint stores.
     #[facet(default)]
     pub recovery_id: Option<JobId>,

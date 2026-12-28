@@ -1,4 +1,9 @@
-//! CPU execution of the pinned models. No Python, CUDA discovery, hub or network access.
+//! Rust/LibTorch execution of the pinned models. CPU unless a guarded CUDA stage is explicitly selected.
+mod cuda_child;
+mod cuda_mailbox;
+mod cuda_pass;
+mod cuda_stage;
+pub(crate) use cuda_pass::sample_cuda;
 mod attention;
 mod native_job;
 mod pipeline;

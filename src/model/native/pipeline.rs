@@ -38,6 +38,7 @@ pub(super) struct Pipeline {
     pub(super) variant: Variant,
     encoder: Option<Encoder>,
     flows: [Option<Flow>; 4],
+    cuda: bool,
     structure: Option<StructureDecoder>,
     shape: Option<SparseDecoder>,
     texture: Option<SparseDecoder>,
@@ -52,7 +53,7 @@ fn resident<T>(slot: &mut Option<T>, load: impl FnOnce() -> Result<T>) -> Result
 }
 
 impl Pipeline {
-    pub(super) fn new(client: &Client, variant: Variant) -> Result<Self> {
+    pub(super) fn new(client: &Client, variant: Variant, cuda: bool) -> Result<Self> {
         let lease = Arc::new(client.model_lease()?);
         client.configuration()?.validate(variant)?;
         Ok(Self {
@@ -61,6 +62,7 @@ impl Pipeline {
             variant,
             encoder: None,
             flows: from_fn(|_| None),
+            cuda,
             structure: None,
             shape: None,
             texture: None,
@@ -72,9 +74,10 @@ impl Pipeline {
     pub(super) fn fully_loaded(&self) -> bool {
         self.encoder.is_some()
             && self.structure.is_some()
-            && self.shape.is_some()
-            && self.texture.is_some()
-            && self.flows.iter().all(Option::is_some)
+            && (self.cuda
+                || (self.shape.is_some()
+                    && self.texture.is_some()
+                    && self.flows.iter().all(Option::is_some)))
     }
 
     pub(super) fn can_reuse(&self, job: &NativeJob<'_>) -> bool {
@@ -218,6 +221,12 @@ impl Pipeline {
             resume: None,
         };
         let mut prepared = Sampling::prepare(&request, job.cancel)?;
+        // The supervisor remains CPU-only. It validates the next recorded
+        // step before launching a short-lived, independently guarded sampler.
+        if self.cuda {
+            prepared.checkpoint.cuda = true;
+            prepared.checkpoint.format = 2;
+        }
         if let Some(directory) = job.recovery {
             let complete = prepared.recover(directory, job.cancel)?;
             if prepared.checkpoint.completed > 0 {
@@ -235,6 +244,11 @@ impl Pipeline {
             if let Some(latent) = complete {
                 return Ok(latent);
             }
+        }
+        if self.cuda {
+            let (path, memory) = super::cuda_child::sample(&self.client, job, &request, &prepared)?;
+            job.reporter.gpu_stage(memory)?;
+            return Ok(path);
         }
         let flow = resident(&mut self.flows[stage as usize], || {
             Flow::load_resident(
@@ -283,6 +297,19 @@ impl Pipeline {
         guide: Option<PathBuf>,
         folder: &Path,
     ) -> Result<PathBuf> {
+        let request = DecodeRequest {
+            target,
+            occupancy: mask.to_owned(),
+            latent: latent.to_owned(),
+            guide,
+            precision: Precision::F32,
+            output: folder.join(format!("decode-{target:?}")),
+        };
+        if self.cuda {
+            let (output, memory) = super::cuda_child::decode(&self.client, job, &request)?;
+            job.reporter.gpu_stage(memory)?;
+            return Ok(output);
+        }
         let slot = if target == DecodeTarget::Texture {
             &mut self.texture
         } else {
@@ -297,14 +324,6 @@ impl Pipeline {
                 job.cancel,
             )
         })?;
-        let request = DecodeRequest {
-            target,
-            occupancy: mask.to_owned(),
-            latent: latent.to_owned(),
-            guide,
-            precision: Precision::F32,
-            output: folder.join(format!("decode-{target:?}")),
-        };
         Ok(decoder.decode(&request, job.observe(), job.cancel)?.output)
     }
 }

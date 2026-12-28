@@ -16,6 +16,9 @@ pub struct ModelStructureArgs {
     /// Deterministic non-image test vector. Mutually exclusive with --latent.
     #[facet(args::named, default)]
     pub fixture: bool,
+    /// Explicitly run guarded native CUDA convolutions (f32 only).
+    #[facet(args::named, default)]
+    pub cuda: bool,
     /// Occupancy side, either 32 (default) or 64.
     #[facet(args::named)]
     pub resolution: Option<u32>,
@@ -47,7 +50,15 @@ impl ModelStructureArgs {
         use crate::sdk::Progress;
         use eyre::ensure;
         use std::path::Path;
-        require_cpu()?;
+        let precision = self.precision.unwrap_or_default();
+        if self.cuda {
+            ensure!(
+                precision == Precision::F32,
+                "CUDA structure decoding requires f32"
+            );
+        } else {
+            require_cpu()?;
+        }
         tch::set_num_threads(1);
         let side = self.resolution.unwrap_or(32);
         ensure!(matches!(side, 32 | 64), "Choose a 32 or 64 voxel side");
@@ -76,15 +87,14 @@ impl ModelStructureArgs {
                 "Reference dimensions do not match this structure test"
             );
         }
-        let observe = |p: &Progress| tracing::info!(phase=%p.phase,elapsed_ms=p.elapsed_ms,progress=%p.label(),"Native CPU");
-        let decoder = StructureDecoder::load(&Client::local()?, observe, cancel)?;
-        let mut result = decoder.decode(
-            &input,
-            side,
-            self.precision.unwrap_or_default(),
-            observe,
-            cancel,
-        )?;
+        let observe = |p: &Progress| tracing::info!(phase=%p.phase,elapsed_ms=p.elapsed_ms,progress=%p.label(),"Native structure");
+        let client = Client::local()?;
+        let mut result = if self.cuda {
+            StructureDecoder::run_cuda_once(&client, &input, side, observe, cancel)?
+        } else {
+            StructureDecoder::load(&client, observe, cancel)?
+                .decode(&input, side, precision, observe, cancel)?
+        };
         if let Some(dir) = self.compare {
             result.compare(Path::new(&dir), cancel)?;
         }

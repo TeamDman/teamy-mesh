@@ -1,3 +1,4 @@
+use crate::sdk::GpuStageMemory;
 use crate::sdk::JobCheckpoint;
 use crate::sdk::JobVolume;
 use crate::sdk::Progress;
@@ -10,6 +11,7 @@ pub(super) struct Counters {
     pub(super) step: Option<Progress>,
     pub(super) observed_at: Instant,
     pub(super) last_checkpoint: Option<JobCheckpoint>,
+    pub(super) gpu_stages: Vec<GpuStageMemory>,
     pub(super) volume: Option<JobVolume>,
 }
 
@@ -45,6 +47,7 @@ mod tests {
             observed_at: start,
             last_checkpoint: None,
             volume: None,
+            gpu_stages: Vec::new(),
         };
         counters.refresh(start + Duration::from_secs(3));
         counters.refresh(start + Duration::from_secs(6));

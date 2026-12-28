@@ -1,5 +1,7 @@
 use super::counters::Counters;
 #[cfg(feature = "native-encoder")]
+use crate::sdk::GpuStageMemory;
+#[cfg(feature = "native-encoder")]
 use crate::sdk::JobCheckpoint;
 #[cfg(feature = "native-encoder")]
 use crate::sdk::JobVolume;
@@ -29,6 +31,7 @@ impl Reporter {
                 step: None,
                 observed_at: Instant::now(),
                 last_checkpoint: None,
+                gpu_stages: Vec::new(),
                 volume: None,
             })),
             started: Instant::now(),
@@ -55,12 +58,39 @@ impl Reporter {
     #[cfg(feature = "native-encoder")]
     pub(crate) fn native(&self, step: &Progress, cancel: &CancellationScope) {
         if let Ok(mut counters) = self.progress.lock() {
+            // The CUDA mailbox is polled. Seeing one immutable event again
+            // must not reset elapsed time or make a stalled stage look fast.
+            if counters.step.as_ref() == Some(step) {
+                return;
+            }
             counters.job.phase.clone_from(&step.phase);
             counters.step = Some(step.clone());
             counters.observed_at = Instant::now();
         } else {
             cancel.request_cancel("Unable to update native progress");
         }
+    }
+
+    #[cfg(feature = "native-encoder")]
+    pub(crate) fn gpu_stage(&self, receipt: GpuStageMemory) -> Result<()> {
+        use eyre::ensure;
+        let mut p = self
+            .progress
+            .lock()
+            .map_err(|e| eyre!("Progress lock poisoned: {e}"))?;
+        ensure!(
+            receipt.valid()
+                && receipt.peak_reserved_bytes > 0
+                && !p.gpu_stages.iter().any(|r| r.stage == receipt.stage),
+            "Invalid or duplicate native GPU receipt"
+        );
+        p.gpu_stages.push(receipt);
+        Ok(())
+    }
+
+    #[cfg(feature = "native-encoder")]
+    pub(crate) fn gpu_stages(&self) -> Result<Vec<GpuStageMemory>> {
+        Ok(self.snapshot(false)?.gpu_stages)
     }
 
     #[cfg(feature = "native-encoder")]
@@ -144,6 +174,26 @@ mod tests {
     }
 
     #[test]
+    fn gpu_history_survives_an_interrupted_later_stage_and_starts_fresh_per_job() -> Result<()> {
+        let reporter = Reporter::new(Progress::queued(1), Path::new("."));
+        let memory = GpuStageMemory {
+            stage: "Structure".to_owned(),
+            reserved_before_bytes: 0,
+            peak_reserved_bytes: 4096,
+            incremental_reserved_bytes: 4096,
+            allocated_before_bytes: 0,
+            peak_allocated_bytes: 3333,
+        };
+        reporter.gpu_stage(memory.clone())?;
+        assert!(reporter.gpu_stage(memory.clone()).is_err());
+        reporter.stage("cancelled")?;
+        assert_eq!(reporter.gpu_stages()?, [memory]);
+        let next = Reporter::new(Progress::queued(1), Path::new("."));
+        assert_eq!(next.gpu_stages()?, [] as [GpuStageMemory; 0]);
+        Ok(())
+    }
+
+    #[test]
     fn checkpoint_is_retained_while_the_next_stage_runs() -> Result<()> {
         let reporter = Reporter::new(Progress::queued(1), Path::new("."));
         assert!(reporter.snapshot(false)?.last_checkpoint.is_none());
@@ -165,6 +215,42 @@ mod tests {
         reporter.stage("cancelled")?;
         assert_eq!(reporter.snapshot(false)?.last_checkpoint, Some(saved));
         Ok(())
+    }
+
+    #[test]
+    fn repeated_child_events_preserve_elapsed_time_without_inventing_work() -> Result<()> {
+        use std::time::Duration;
+        CancellationToken::new().with_scope(|scope| -> Result<()> {
+            let reporter = Reporter::new(Progress::queued(17), Path::new("."));
+            let mut step = Progress {
+                phase: "Structure · verifying".to_owned(),
+                elapsed_ms: 1000,
+                items_done: 2,
+                items_total: Some(8),
+                bytes_done: 4,
+                ..Progress::default()
+            };
+            reporter.native(&step, &scope);
+            let age = Duration::from_secs(5);
+            let then = Instant::now()
+                .checked_sub(age)
+                .expect("representable test instant");
+            reporter.progress.lock().expect("test progress").observed_at = then;
+            reporter.native(&step, &scope);
+            let stalled = reporter.snapshot(false)?.step.expect("stalled stage");
+            assert!(stalled.elapsed_ms >= 6000);
+            assert_eq!(stalled.items_done, 2);
+            assert_eq!(stalled.bytes_done, 4);
+            assert!(stalled.eta_seconds.is_some_and(|s| s >= 18.0));
+            step.elapsed_ms = 7000;
+            step.items_done = 3;
+            reporter.native(&step, &scope);
+            let current = reporter.snapshot(false)?.step.expect("advancing stage");
+            assert_eq!(current.items_done, 3);
+            assert!(current.elapsed_ms >= 7000);
+            assert!(reporter.progress.lock().expect("test progress").observed_at > then);
+            Ok(())
+        })
     }
 
     #[test]

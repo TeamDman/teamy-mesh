@@ -17,7 +17,7 @@ impl From<&WorkerStatus> for Capabilities {
         let can_generate = available && worker.backend.generates() && worker.reason.is_none();
         let reason = || {
             worker.reason.clone().unwrap_or_else(|| {
-                "Start a reference or native-cpu worker explicitly with worker start".to_owned()
+                "Start a reference, native-cpu or native-cuda worker explicitly with worker start".to_owned()
             })
         };
         let generation = Capability {

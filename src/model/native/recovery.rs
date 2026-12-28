@@ -1,8 +1,9 @@
-//! One private, atomic packet per CPU flow in an explicit retry chain.
+//! One private, atomic packet per native flow in an explicit retry chain.
 //! The ordinary standalone JSON/F32 format and no-overwrite rules are unchanged.
 use super::SampleCheckpoint;
 use super::Sampling;
 use crate::file_io;
+use crate::model::Stage;
 use crate::sdk::retry_sharing;
 use eyre::Result;
 use eyre::WrapErr;
@@ -46,7 +47,7 @@ pub(super) fn commit(
     // Close the staging handle before replacement. Windows indexers can
     // temporarily deny replace access to either side of the rename.
     let temporary = next.into_temp_path();
-    retry_sharing(|| fs::rename(&temporary, path)).wrap_err("Saving the latest CPU step")?;
+    retry_sharing(|| fs::rename(&temporary, path)).wrap_err("Saving the latest native step")?;
     Ok(())
 }
 
@@ -78,6 +79,10 @@ fn validated(
     Ok((check.completed, bytes))
 }
 
+pub(super) fn path_for(folder: &Path, stage: Stage) -> PathBuf {
+    folder.join(format!("flow-{stage:?}.resume"))
+}
+
 impl Sampling {
     /// The caller has independently regenerated the conditioning and any
     /// occupancy/shape dependencies. Only a digest-compatible, finite tensor
@@ -88,13 +93,13 @@ impl Sampling {
         cancel: &CancellationScope,
     ) -> Result<Option<PathBuf>> {
         cancel.bail_if_cancelled()?;
-        let path = folder.join(format!("flow-{:?}.resume", self.plan.stage));
+        let path = path_for(folder, self.plan.stage);
         self.recovery = Some(path.clone());
         if !path.try_exists()? {
             return Ok(None);
         }
         let (completed,bytes)=validated(&path,&self.checkpoint,self.last,cancel)
-            .wrap_err("Cannot reuse a damaged or incompatible CPU checkpoint. Submit a fresh job to start over")?;
+            .wrap_err("Cannot reuse a damaged or incompatible native checkpoint. Submit a fresh job to start over")?;
         if completed == self.last {
             let descriptor = self
                 .checkpoint
@@ -115,7 +120,6 @@ impl Sampling {
 mod tests {
     use super::*;
     use crate::model::Precision;
-    use crate::model::Stage;
     use crate::model::native::SampleRequest;
     use crate::sdk::Variant;
     use teamy_cancellation::CancellationToken;
@@ -214,6 +218,7 @@ mod tests {
     fn expected_step() -> SampleCheckpoint {
         SampleCheckpoint {
             format: 1,
+            cuda: false,
             stage: Stage::Shape512,
             variant: Variant::Turbo,
             seed: 42,

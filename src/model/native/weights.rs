@@ -19,14 +19,17 @@ pub(super) struct Weights {
 }
 
 impl Weights {
-    pub(super) fn load(
+    pub(super) fn load_on(
         config: &Configuration,
         role: Role,
         prefix: &str,
         mut observe: impl FnMut(&Progress),
+        pass: Option<&super::cuda_pass::CudaPass>,
         cancel: &CancellationScope,
     ) -> Result<Self> {
-        super::require_cpu()?;
+        if pass.is_none() {
+            super::require_cpu()?;
+        }
         ensure!(
             cfg!(target_endian = "little"),
             "Native weights require a little-endian host"
@@ -63,7 +66,25 @@ impl Weights {
             );
             Ok(())
         };
-        let report = index.stream(cancel, &mut observe, prefix, Some(&mut accept))?;
+        // Verification may read a long unselected prefix. Monitor on the
+        // timed stream callbacks as well as on device transfers.
+        let mut interrupted = None;
+        let mut guarded = |event: &Progress| {
+            if let Some(gpu) = pass
+                && !cancel.is_cancelled()
+                && let Err(error) = gpu.monitor(cancel)
+            {
+                interrupted = Some(error);
+                cancel.request_cancel("CUDA admission changed during parameter verification");
+                return;
+            }
+            observe(event);
+        };
+        let read = index.stream(cancel, &mut guarded, prefix, Some(&mut accept));
+        if let Some(error) = interrupted {
+            return Err(error);
+        }
+        let report = read?;
         ensure!(!tensors.is_empty(), "No parameters under {prefix}");
         Ok(Self { report, tensors })
     }
@@ -75,6 +96,21 @@ impl Weights {
         for tensor in self.tensors.values_mut() {
             cancel.bail_if_cancelled()?;
             *tensor = tensor.f_to_kind(Kind::Half)?.f_to_kind(Kind::Float)?;
+        }
+        Ok(())
+    }
+
+    pub(super) fn move_to_cuda(
+        &mut self,
+        pass: &mut super::cuda_pass::CudaPass,
+        cancel: &CancellationScope,
+    ) -> Result<()> {
+        for (i, tensor) in self.tensors.values_mut().enumerate() {
+            cancel.bail_if_cancelled()?;
+            if i % 32 == 0 {
+                pass.monitor(cancel)?;
+            }
+            *tensor = tensor.f_to_device(tch::Device::Cuda(0))?;
         }
         Ok(())
     }

@@ -12,7 +12,7 @@ use teamy_cancellation::CancellationScope;
 #[derive(Facet, Arbitrary, Debug, PartialEq)]
 #[facet(rename_all = "kebab-case")]
 pub struct WorkerServeArgs {
-    /// Choose reference (isolated GPU), native-cpu (optional Rust/LibTorch), or inspect for GLB audit. The default is reference.
+    /// Choose reference (isolated GPU, default), native-cpu (Rust), native-cuda (Rust with CUDA sampling and sparse decoding for Turbo) or inspect for GLB audit.
     #[facet(args::named)]
     pub backend: Option<Backend>,
     /// Number of admitted jobs including the active request. Default 4.

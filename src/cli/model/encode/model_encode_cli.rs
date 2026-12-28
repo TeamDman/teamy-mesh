@@ -7,13 +7,16 @@ use facet::Facet;
 use figue as args;
 use teamy_cancellation::CancellationScope;
 
-/// Encode a local transparent PNG on CPU with the pinned native-encoder build.
+/// Encode a local transparent PNG with the pinned native-encoder build.
 #[derive(Facet, Arbitrary, Debug, PartialEq)]
 #[facet(rename_all = "kebab-case")]
 pub struct ModelEncodeArgs {
     /// Transparent source PNG.
     #[facet(args::named)]
     pub image: String,
+    /// Explicitly qualify the f16 parameter storage and f32 SDPA graph on guarded CUDA.
+    #[facet(args::named, default)]
+    pub cuda: bool,
     /// One of 512 or 1024. Omit to run both on the same resident encoder.
     #[facet(args::named)]
     pub resolution: Option<u32>,
@@ -54,7 +57,16 @@ impl ModelEncodeArgs {
         use crate::sdk::Progress;
         use eyre::ensure;
         use std::path::Path;
-        require_cpu()?;
+        let storage = self.storage.unwrap_or_default();
+        let attention = self.attention.unwrap_or_default();
+        if self.cuda {
+            ensure!(
+                storage == DinoStorage::F16 && attention == Attention::Sdpa && self.trace.is_none(),
+                "CUDA conditioning requires f16 parameter storage with sdpa and no activation trace"
+            );
+        } else {
+            require_cpu()?;
+        }
         tch::set_num_threads(1);
         let source = SourceImage::open(Path::new(&self.image), cancel)?;
         let sides = self
@@ -91,27 +103,37 @@ impl ModelEncodeArgs {
                 );
             }
         }
-        let observe = |p: &Progress| tracing::info!(phase=%p.phase,elapsed_ms=p.elapsed_ms,progress=%p.label(),"Native CPU");
-        let encoder = Encoder::load_with_storage(
-            &Client::local()?,
-            self.storage.unwrap_or_default(),
-            observe,
-            cancel,
-        )?;
+        let observe = |p: &Progress| tracing::info!(phase=%p.phase,elapsed_ms=p.elapsed_ms,progress=%p.label(),"Native conditioning");
+        let client = Client::local()?;
+        let inputs = sides
+            .iter()
+            .map(|&s| source.prepare(s, cancel))
+            .collect::<Result<Vec<_>>>()?;
+        let (weights, features, gpu_stage) = if self.cuda {
+            let (w, f, g) = Encoder::run_cuda_once(&client, &inputs, observe, cancel)?;
+            (w, f, Some(g))
+        } else {
+            let encoder = Encoder::load_with_storage(&client, storage, observe, cancel)?;
+            let mut features = Vec::new();
+            for prepared in &inputs {
+                let side = prepared.report.resolution;
+                let trace = self
+                    .trace
+                    .as_ref()
+                    .map(|path| Path::new(path).join(format!("trace-{side}.json")));
+                features.push(encoder.encode_with_trace(
+                    prepared,
+                    attention,
+                    trace.as_deref(),
+                    observe,
+                    cancel,
+                )?);
+            }
+            (encoder.weights().clone(), features, None)
+        };
         let mut sequences = Vec::new();
-        for side in sides {
-            let prepared = source.prepare(side, cancel)?;
-            let trace = self
-                .trace
-                .as_ref()
-                .map(|path| Path::new(path).join(format!("trace-{side}.json")));
-            let mut result = encoder.encode_with_trace(
-                &prepared,
-                self.attention.unwrap_or_default(),
-                trace.as_deref(),
-                observe,
-                cancel,
-            )?;
+        for mut result in features {
+            let side = result.report.preparation.resolution;
             if let Some(dir) = &self.compare {
                 result.compare(&Path::new(dir).join(filename(side)), cancel)?;
             }
@@ -121,7 +143,8 @@ impl ModelEncodeArgs {
             sequences.push(result.report);
         }
         Ok(CliOutput::facet(Encoding {
-            weights: encoder.weights().clone(),
+            weights,
+            gpu_stage,
             sequences,
         }))
     }

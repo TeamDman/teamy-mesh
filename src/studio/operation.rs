@@ -145,21 +145,35 @@ pub(crate) fn gpu_message(
     settings: Settings,
     cancel: &CancellationScope,
 ) -> Result<String> {
-    let request = settings.for_backend(Backend::Reference);
+    let worker = client.worker_status()?;
+    let cuda = worker.running && worker.backend == Backend::NativeCuda;
+    let request = if cuda {
+        Settings::default()
+    } else {
+        settings.for_backend(Backend::Reference)
+    };
     let estimate = client.gpu_admission(request.variant, request.exporter, cancel)?;
     let label = if estimate.eligible {
-        "Capacity available"
+        "Capacity available".to_owned()
     } else if estimate.free_mib < estimate.required_free_mib {
-        "Waiting for capacity"
+        format!(
+            "Short by {} MiB",
+            estimate.required_free_mib - estimate.free_mib
+        )
     } else {
-        estimate.reason.as_deref().unwrap_or("GPU unavailable")
+        estimate
+            .reason
+            .unwrap_or_else(|| "GPU unavailable".to_owned())
     };
+    let source = if cuda { "CUDA budget · " } else { "" };
     Ok(format!(
-        "GPU check · {} / {} · {:.1} GiB free · {:.1} GiB needed for cold start · {label}",
+        "GPU check · {source}{} / {} · {label}\n{} MiB free · {} MiB needed at startup, including {} MiB safety and {} MiB pending",
         request.variant.name(),
         request.exporter.name(),
-        f64::from(estimate.free_mib) / 1024.0,
-        f64::from(estimate.required_free_mib) / 1024.0
+        estimate.free_mib,
+        estimate.required_free_mib,
+        estimate.safety_mib,
+        estimate.pending_mib
     ))
 }
 

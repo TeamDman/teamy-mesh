@@ -3,6 +3,7 @@ use super::TokenReport;
 use super::Weights;
 use super::attention::attend;
 use super::comparison::values;
+use super::cuda_pass::CudaPass;
 use super::probe::Probe;
 use super::rope::Rope;
 use crate::conditioning::Prepared;
@@ -11,6 +12,7 @@ use crate::model::DinoStorage;
 use crate::model::Role;
 use crate::model::WeightReport;
 use crate::sdk::Client;
+use crate::sdk::GpuStageMemory;
 use crate::sdk::Progress;
 use eyre::Result;
 use eyre::WrapErr;
@@ -22,6 +24,7 @@ use std::fs::File;
 use std::path::Path;
 use std::sync::Arc;
 use std::time::Instant;
+use tch::Device;
 use tch::Kind;
 use tch::Tensor;
 use tch::no_grad;
@@ -84,7 +87,25 @@ impl Encoder {
         cancel: &CancellationScope,
     ) -> Result<Self> {
         cancel.bail_if_cancelled()?;
-        let mut weights = Weights::load(&client.configuration()?, Role::Dino, "", observe, cancel)?;
+        Self::load_on(client, lease, storage, observe, None, cancel)
+    }
+
+    fn load_on(
+        client: &Client,
+        lease: Arc<File>,
+        storage: DinoStorage,
+        observe: impl FnMut(&Progress),
+        pass: Option<&CudaPass>,
+        cancel: &CancellationScope,
+    ) -> Result<Self> {
+        let mut weights = Weights::load_on(
+            &client.configuration()?,
+            Role::Dino,
+            "",
+            observe,
+            pass,
+            cancel,
+        )?;
         if storage == DinoStorage::F16 {
             weights.round_encoder(cancel)?;
         }
@@ -93,6 +114,55 @@ impl Encoder {
             storage,
             _lease: lease,
         })
+    }
+
+    /// Encode one or both grids in a single, separately admitted CUDA pass.
+    /// Image preparation, rotary phases, output digests and comparisons stay on CPU.
+    /// The device never owns a second model, even when both grids are requested.
+    ///
+    /// # Errors
+    /// Requires a free profile, the guarded CUDA environment, pinned parameters,
+    /// one or two prepared inputs and uninterrupted device admission.
+    pub fn run_cuda_once(
+        client: &Client,
+        inputs: &[Prepared],
+        mut observe: impl FnMut(&Progress),
+        cancel: &CancellationScope,
+    ) -> Result<(WeightReport, Vec<Features>, GpuStageMemory)> {
+        cancel.bail_if_cancelled()?;
+        ensure!(
+            (1..=2).contains(&inputs.len()),
+            "Choose one or both DINOv3 grids"
+        );
+        let lease = Arc::new(client.model_lease()?);
+        let mut pass = CudaPass::start(client, cancel)?;
+        pass.before("DINOv3 parameter read", cancel)?;
+        let mut encoder = Self::load_on(
+            client,
+            Arc::clone(&lease),
+            DinoStorage::F16,
+            &mut observe,
+            Some(&pass),
+            cancel,
+        )?;
+        pass.before("DINOv3 device transfer", cancel)?;
+        encoder.weights.move_to_cuda(&mut pass, cancel)?;
+        let mut results = Vec::with_capacity(inputs.len());
+        for input in inputs {
+            pass.before("DINOv3 conditioning", cancel)?;
+            results.push(encoder.encode_on(
+                input,
+                Attention::Sdpa,
+                None,
+                &mut observe,
+                Some(&pass),
+                cancel,
+            )?);
+        }
+        let report = encoder.weights().clone();
+        drop(encoder);
+        let memory = pass.finish("Dino".to_owned())?;
+        Ok((report, results, memory))
     }
 
     #[must_use]
@@ -122,7 +192,19 @@ impl Encoder {
         input: &Prepared,
         mode: Attention,
         trace: Option<&Path>,
+        observe: impl FnMut(&Progress),
+        cancel: &CancellationScope,
+    ) -> Result<Features> {
+        self.encode_on(input, mode, trace, observe, None, cancel)
+    }
+
+    fn encode_on(
+        &self,
+        input: &Prepared,
+        mode: Attention,
+        trace: Option<&Path>,
         mut observe: impl FnMut(&Progress),
+        pass: Option<&CudaPass>,
         cancel: &CancellationScope,
     ) -> Result<Features> {
         let mut probe = Probe::new(trace)?;
@@ -147,12 +229,15 @@ impl Encoder {
             cancel.bail_if_cancelled()?;
             let mut x = self.embed(input, &mut probe)?;
             probe.capture("embeddings", &x)?;
-            let rope = Rope::new(grid)?;
+            let rope = Rope::new(grid)?.on_device(x.device())?;
             for block in 0..DEPTH {
                 cancel.bail_if_cancelled()?;
                 x = self
                     .block(&x, &rope, mode, block, &mut probe, cancel)
                     .wrap_err_with(|| format!("DINOv3 block {block}"))?;
+                if let Some(gpu) = pass {
+                    gpu.block(cancel)?;
+                }
                 if matches!(block, 0 | 1 | 5 | 11 | 17 | 23) {
                     probe.capture(&format!("layer.{block}"), &x)?;
                 }
@@ -164,7 +249,8 @@ impl Encoder {
             // TRELLIS requests the full sequence with skip_norm_elementwise enabled.
             Ok(
                 x.f_layer_norm::<&Tensor>([CHANNELS], None, None, EPSILON, false)?
-                    .f_contiguous()?,
+                    .f_contiguous()?
+                    .f_to_device(Device::Cpu)?,
             )
         })?;
         let shape = [1, grid * grid + 5, 1024];
@@ -222,9 +308,11 @@ impl Encoder {
             .f_contiguous()?;
         let w = &self.weights;
         probe.capture("normalized", &pixels)?;
+        let kernel = w.get("embeddings.patch_embeddings.weight")?;
         let patches = pixels
+            .f_to_device(kernel.device())?
             .f_conv2d(
-                w.get("embeddings.patch_embeddings.weight")?,
+                kernel,
                 Some(w.get("embeddings.patch_embeddings.bias")?),
                 [16, 16],
                 [0, 0],

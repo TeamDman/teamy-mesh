@@ -1,6 +1,7 @@
 use super::SampleCheckpoint;
 use crate::model::Schedule;
 use crate::model::WeightReport;
+use crate::sdk::GpuStageMemory;
 use crate::sdk::Progress;
 use facet::Facet;
 use std::path::PathBuf;
@@ -17,4 +18,6 @@ pub struct SampleReport {
     pub descriptor: PathBuf,
     pub latent: PathBuf,
     pub progress: Progress,
+    #[facet(default)]
+    pub gpu_stage: Option<GpuStageMemory>,
 }

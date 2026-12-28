@@ -1,6 +1,6 @@
 use facet::Facet;
 
-/// One timed reference stage's private `PyTorch` allocator measurements.
+/// One timed model stage's private `PyTorch` allocator measurements.
 /// This excludes driver and other processes' allocations. Stages can nest,
 /// so callers must not add their peaks or increments together.
 #[derive(Clone, Debug, Facet, PartialEq, Eq)]
@@ -20,6 +20,8 @@ impl GpuStageMemory {
                 .checked_sub(self.reserved_before_bytes)
                 == Some(self.incremental_reserved_bytes)
             && self.peak_allocated_bytes >= self.allocated_before_bytes
+            && self.allocated_before_bytes <= self.reserved_before_bytes
+            && self.peak_allocated_bytes <= self.peak_reserved_bytes
     }
 }
 
@@ -45,6 +47,11 @@ mod tests {
         row.incremental_reserved_bytes = 4096;
         assert!(row.valid());
         row.peak_allocated_bytes = 64;
+        assert!(!row.valid());
+        row.peak_allocated_bytes = 8193;
+        assert!(!row.valid());
+        row.peak_allocated_bytes = 8192;
+        row.allocated_before_bytes = 4097;
         assert!(!row.valid());
     }
 }

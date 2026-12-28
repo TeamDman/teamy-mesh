@@ -24,6 +24,9 @@ pub struct ModelSampleArgs {
     /// f32 (default) or bf16 on CPU.
     #[facet(args::named)]
     pub precision: Option<Precision>,
+    /// Explicitly run the Turbo f32 transformer on GPU 0. Requires the guarded CUDA environment.
+    #[facet(args::named, default)]
+    pub cuda: bool,
     /// Native encoder .f32 file. Use 512 for structure and shape512, 1024 otherwise.
     #[facet(args::named)]
     pub conditioning: String,
@@ -58,9 +61,9 @@ impl ModelSampleArgs {
         use crate::model::native::SampleRequest;
         use crate::model::native::Sampling;
         use crate::model::native::require_cpu;
+        use crate::model::native::sample_cuda;
         use crate::sdk::Client;
         use crate::sdk::Progress;
-        require_cpu()?;
         tch::set_num_threads(1);
         let req = SampleRequest {
             stage: self.stage.unwrap_or(Stage::Structure),
@@ -74,6 +77,16 @@ impl ModelSampleArgs {
             until: self.until,
             resume: self.resume.map(Into::into),
         };
+        if self.cuda {
+            let observe = |p: &Progress| tracing::info!(phase=%p.phase,elapsed_ms=p.elapsed_ms,progress=%p.label(),"Native CUDA");
+            return Ok(CliOutput::facet(sample_cuda(
+                &Client::local()?,
+                &req,
+                observe,
+                cancel,
+            )?));
+        }
+        require_cpu()?;
         let job = Sampling::prepare(&req, cancel)?;
         let observe = |p: &Progress| tracing::info!(phase=%p.phase,elapsed_ms=p.elapsed_ms,progress=%p.label(),"Native CPU");
         let flow = Flow::load(&Client::local()?, req.stage, req.variant, observe, cancel)?;

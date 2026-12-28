@@ -173,13 +173,15 @@ fn status_bar(ui: &mut Ui, status: Rect, frame: &Frame, narrow: bool) {
             elapsed(j.elapsed_ms)
         )
     } else if page == Page::Setup {
-        "Keep Podman offline during inference".to_owned()
+        "Choose a worker for generation".to_owned()
     } else if page == Page::Jobs {
         "Open a job ID to inspect a revision".to_owned()
     } else if page == Page::Textures {
         "Export the original embedded PNGs".to_owned()
     } else if page == Page::Topology {
         "Counts account for welded UV seams".to_owned()
+    } else if let Some(issue) = state.settings_issue() {
+        issue
     } else if page == Page::Input && narrow {
         "Scroll for generation and output settings".to_owned()
     } else if frame.model.is_none() {
@@ -203,13 +205,17 @@ fn status_bar(ui: &mut Ui, status: Rect, frame: &Frame, narrow: bool) {
                 "GPU deferred"
             }
         } else if state.worker.active.is_some() {
-            if state.worker.backend == Backend::NativeCpu {
+            if state.worker.backend == Backend::NativeCuda {
+                "CUDA job"
+            } else if state.worker.backend == Backend::NativeCpu {
                 "CPU busy"
             } else {
                 "Worker busy"
             }
         } else if !state.generation_ready() {
             "Inspect only"
+        } else if state.worker.backend == Backend::NativeCuda {
+            "CUDA worker"
         } else if state.worker.backend == Backend::NativeCpu {
             if state.worker.loaded.is_some() {
                 "CPU loaded"
@@ -245,7 +251,7 @@ fn status_bar(ui: &mut Ui, status: Rect, frame: &Frame, narrow: bool) {
         true,
     );
     status_ui
-        .add(egui::Label::new(muted(&status_text)).truncate())
+        .add(egui::Label::new(muted(status_text.lines().next().unwrap_or_default())).truncate())
         .on_hover_text(status_text);
 }
 

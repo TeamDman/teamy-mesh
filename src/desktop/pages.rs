@@ -18,7 +18,11 @@ use super::views::area;
 use crate::asset::ExportPart;
 use crate::asset::Inspection;
 use crate::sdk::Backend;
+use crate::sdk::JobSnapshot;
 use crate::sdk::JobState;
+use crate::sdk::Progress;
+use crate::sdk::Task;
+use crate::sdk::WorkerStatus;
 use crate::studio::Action;
 use crate::studio::ConfigChange;
 use crate::studio::Page;
@@ -93,15 +97,7 @@ fn revisions(ui: &mut Ui, state: &Snapshot, out: &mut Vec<Command>) {
                 };
                 ui.label(RichText::new(job.state.name()).color(color));
                 ui.label(muted(super::job_progress::elapsed(job.elapsed_ms)));
-                if job.state.terminal() {
-                    let retry = matches!(job.state, JobState::Cancelled | JobState::Failed);
-                    let title = if retry { "Retry" } else { "New revision" };
-                    if ui.button(title).clicked() {
-                        out.push(Command::Edit(Action::Retry(job.id.clone())));
-                    }
-                } else if ui.button("Cancel").clicked() {
-                    out.push(Command::Edit(Action::Cancel(job.id.clone())));
-                }
+                revision_controls(ui, job, &state.worker, out);
             });
             ui.label(muted(format!(
                 "{}    ·    {}",
@@ -111,9 +107,10 @@ fn revisions(ui: &mut Ui, state: &Snapshot, out: &mut Vec<Command>) {
             if let Some(stage) = &job.stage_progress {
                 ui.label(muted(stage.label()));
             }
+            gpu_history(ui,job);
             if let Some(step) = job.last_checkpoint {
                 ui.label(muted(step.label())).on_hover_text(
-                    "A native CPU retry validates saved steps and their inputs before resuming.",
+                    "A native retry checks the device, saved steps and their inputs before resuming.",
                 );
             }
             if let Some(result) = &job.result {
@@ -139,15 +136,81 @@ fn revisions(ui: &mut Ui, state: &Snapshot, out: &mut Vec<Command>) {
     }
 }
 
+fn revision_controls(
+    ui: &mut Ui,
+    job: &JobSnapshot,
+    worker: &WorkerStatus,
+    out: &mut Vec<Command>,
+) {
+    if !job.state.terminal() {
+        if ui
+            .add_enabled(
+                job.state != JobState::Cancelling,
+                egui::Button::new("Cancel"),
+            )
+            .clicked()
+        {
+            out.push(Command::Edit(Action::Cancel(job.id.clone())));
+        }
+        return;
+    }
+    let compatible = job.capability == Task::InspectMesh
+        || (job.backend.is_none_or(|v| v == worker.backend)
+            && job.settings.validate_for(worker.backend).is_ok());
+    if !worker.running || worker.stopping || !compatible {
+        if ui
+            .button("Set up worker")
+            .on_hover_text(
+                "Start the matching worker in Setup, then return here to retry this revision",
+            )
+            .clicked()
+        {
+            out.push(Command::Edit(Action::Navigate(Page::Setup)));
+        }
+        return;
+    }
+    let retry = matches!(job.state, JobState::Cancelled | JobState::Failed);
+    let title = if retry { "Retry" } else { "New revision" };
+    if ui.button(title).clicked() {
+        out.push(Command::Edit(Action::Retry(job.id.clone())));
+    }
+}
+
+fn gpu_history(ui: &mut Ui, job: &JobSnapshot) {
+    let stages = job.measured_gpu_stages();
+    if let Some(peak) = stages.iter().map(|s| s.peak_reserved_bytes).max() {
+        #[expect(
+            clippy::cast_precision_loss,
+            reason = "Only for readable binary units. The SDK retains raw byte counters"
+        )]
+        let bytes = Progress::size(peak as f64);
+        let n = stages.len();
+        let count = if n == 1 {
+            "1 stage".to_owned()
+        } else {
+            format!("{n} stages")
+        };
+        ui.label(muted(format!("Peak GPU memory reserved   {bytes}   ·   {count}")))
+            .on_hover_text("Highest reserve in this job’s completed device stages. Excludes other apps and driver memory.");
+    }
+}
+
 fn worker(ui: &mut Ui, state: &Snapshot, setup: &Setup, out: &mut Vec<Command>) {
+    let compact = ui.available_width() < 635.;
     ui.label(
-        RichText::new("TRELLIS.2   /   local generation")
-            .size(17.)
-            .color(TEXT),
+        RichText::new(if compact {
+            "TRELLIS.2   /   offline"
+        } else {
+            "TRELLIS.2   /   local generation"
+        })
+        .size(17.)
+        .color(TEXT),
     );
-    ui.label(muted(
-        "Choose native Rust on CPU or the isolated Python reference on GPU. Both use your local weights offline.",
-    ));
+    if !compact {
+        ui.label(muted(
+            "Run Rust on CPU, try CUDA with Turbo weights, or use the isolated Python reference. All use local weights offline.",
+        ));
+    }
     ui.add_space(8.);
     let runtime = &state.worker;
     let can_start =
@@ -177,25 +240,7 @@ fn worker(ui: &mut Ui, state: &Snapshot, setup: &Setup, out: &mut Vec<Command>) 
                 out.push(Command::Edit(Action::Stop));
             }
         } else {
-            if primary(
-                ui,
-                "Start CPU worker",
-                134.,
-                setup.native_issue.is_none() && can_start,
-            )
-            .clicked()
-            {
-                out.push(Command::Edit(Action::Start(Backend::NativeCpu)));
-            }
-            if ui
-                .add_enabled(can_start, egui::Button::new("Start reference worker"))
-                .clicked()
-            {
-                out.push(Command::Edit(Action::Start(Backend::Reference)));
-            }
-            if ui.button("Inspect only").clicked() {
-                out.push(Command::Edit(Action::Start(Backend::Inspect)));
-            }
+            worker_choices(ui, compact, setup.native_issue.is_none(), can_start, out);
         }
     });
     if let Some(reason) = runtime.reason.as_deref().filter(|r| *r != "Worker stopped") {
@@ -203,11 +248,70 @@ fn worker(ui: &mut Ui, state: &Snapshot, setup: &Setup, out: &mut Vec<Command>) 
     }
     ui.add_space(6.);
     if let Some(issue) = &setup.native_issue {
-        ui.label(muted(format!("CPU unavailable · {issue}")));
+        ui.label(muted(format!("Rust worker unavailable · {issue}")));
     } else {
-        ui.label(muted("Native CPU is experimental. Allow several hours and 21 GiB free RAM for a cold run. The GPU reference needs an existing rootless Podman machine."));
+        ui.label(muted("Rust needs 21 GiB free RAM. Allow several hours on CPU. Experimental CUDA uses Turbo on an RTX 4090 for sampling and sparse decoding. The isolated Python reference requires a running rootless Podman machine."));
     }
     ui.label(muted("The GPU check is a snapshot. The worker rechecks game activity, memory and the shared lock before loading. Idle weights release after 90 seconds by default."));
+}
+
+fn worker_choices(
+    ui: &mut Ui,
+    compact: bool,
+    native: bool,
+    can_start: bool,
+    out: &mut Vec<Command>,
+) {
+    if primary(
+        ui,
+        if compact {
+            "Start CPU"
+        } else {
+            "Start CPU worker"
+        },
+        if compact { 93. } else { 134. },
+        native && can_start,
+    )
+    .on_hover_text("Start the native Rust worker on CPU")
+    .clicked()
+    {
+        out.push(Command::Edit(Action::Start(Backend::NativeCpu)));
+    }
+    if ui
+        .add_enabled(
+            native && can_start,
+            egui::Button::new(if compact {
+                "Start CUDA"
+            } else {
+                "Start CUDA worker"
+            }),
+        )
+        .on_hover_text("Start the experimental native CUDA worker with Turbo weights")
+        .clicked()
+    {
+        out.push(Command::Edit(Action::Start(Backend::NativeCuda)));
+    }
+    if ui
+        .add_enabled(
+            can_start,
+            egui::Button::new(if compact {
+                "Reference"
+            } else {
+                "Start reference worker"
+            }),
+        )
+        .on_hover_text("Start the isolated Python GPU reference in rootless Podman")
+        .clicked()
+    {
+        out.push(Command::Edit(Action::Start(Backend::Reference)));
+    }
+    if ui
+        .button("Inspect only")
+        .on_hover_text("Start an inspection queue without model weights")
+        .clicked()
+    {
+        out.push(Command::Edit(Action::Start(Backend::Inspect)));
+    }
 }
 
 fn configuration(ui: &mut Ui, setup: &Setup, out: &mut Vec<Command>) {

@@ -1,6 +1,7 @@
 use super::SampleReport;
 use super::Sampling;
 use super::Weights;
+use super::cuda_pass::CudaPass;
 use super::euler::update;
 use super::flow_block::FlowBlock;
 use crate::model::Role;
@@ -71,6 +72,19 @@ impl Flow {
         cancel: &CancellationScope,
     ) -> Result<Self> {
         cancel.bail_if_cancelled()?;
+        Self::load_on(client, lease, stage, variant, observe, None, cancel)
+    }
+
+    pub(super) fn load_on(
+        client: &Client,
+        lease: Arc<File>,
+        stage: Stage,
+        variant: Variant,
+        observe: impl FnMut(&Progress),
+        pass: Option<&CudaPass>,
+        cancel: &CancellationScope,
+    ) -> Result<Self> {
+        cancel.bail_if_cancelled()?;
         let role = match variant {
             Variant::Turbo => Role::Turbo,
             Variant::Stock => Role::Stock,
@@ -81,7 +95,14 @@ impl Flow {
             Stage::Shape1024 => "model.img2shape.",
             Stage::Texture => "model.shape2txt.",
         };
-        let weights = Weights::load(&client.configuration()?, role, prefix, observe, cancel)?;
+        let weights = Weights::load_on(
+            &client.configuration()?,
+            role,
+            prefix,
+            observe,
+            pass,
+            cancel,
+        )?;
         ensure!(weights.len() == 640, "Unexpected flow parameter count");
         Ok(Self {
             weights,
@@ -104,12 +125,27 @@ impl Flow {
 
     pub(super) fn sample_with_receipts(
         &self,
-        mut job: Sampling,
-        mut observe: impl FnMut(&Progress),
-        mut committed: impl FnMut(JobCheckpoint) -> Result<()>,
+        job: Sampling,
+        observe: impl FnMut(&Progress),
+        committed: impl FnMut(JobCheckpoint) -> Result<()>,
         cancel: &CancellationScope,
     ) -> Result<SampleReport> {
-        cancel.bail_if_cancelled()?;
+        self.execute(job, observe, committed, None, cancel)
+    }
+
+    pub(super) fn move_to_cuda(
+        &mut self,
+        pass: &mut CudaPass,
+        cancel: &CancellationScope,
+    ) -> Result<()> {
+        self.weights.move_to_cuda(pass, cancel)
+    }
+
+    fn progress(&self, job: &Sampling, cuda: bool) -> Result<Progress> {
+        ensure!(
+            job.checkpoint.cuda == cuda,
+            "Flow device and checkpoint mismatch"
+        );
         let report = &self.weights.report;
         ensure!(
             self.stage == job.plan.stage
@@ -122,13 +158,27 @@ impl Flow {
             .iter()
             .map(|s| if s.guidance > 1.0 { 2 * BLOCKS } else { BLOCKS })
             .sum();
-        let start = Instant::now();
-        let mut progress = Progress {
+        Ok(Progress {
             phase: format!("{:?} · sampling", self.stage),
             items_total: Some(count),
             bytes_total: Some(u64::try_from(steps.len() * job.checkpoint.tokens * 32 * 4)?),
             ..Progress::default()
-        };
+        })
+    }
+
+    pub(super) fn execute(
+        &self,
+        mut job: Sampling,
+        mut observe: impl FnMut(&Progress),
+        mut committed: impl FnMut(JobCheckpoint) -> Result<()>,
+        mut pass: Option<&mut CudaPass>,
+        cancel: &CancellationScope,
+    ) -> Result<SampleReport> {
+        cancel.bail_if_cancelled()?;
+        let mut progress = self.progress(&job, pass.is_some())?;
+        let after = job.checkpoint.completed;
+        let steps = &job.plan.steps[after..job.last];
+        let start = Instant::now();
         observe(&progress);
         let mut saved = None;
         let negative = steps
@@ -138,6 +188,9 @@ impl Flow {
             .transpose()?;
         for (i, &step) in steps.iter().enumerate() {
             let number = after + i + 1;
+            if let Some(gpu) = pass.as_deref_mut() {
+                gpu.before(&format!("{:?} step {number}", self.stage), cancel)?;
+            }
             let mut evaluate = |branch: &str, context: &Tensor| -> Result<Tensor> {
                 no_grad(|| {
                     self.velocity(
@@ -145,6 +198,9 @@ impl Flow {
                         step.timestep,
                         context,
                         |block| {
+                            if let Some(gpu) = pass.as_deref_mut() {
+                                gpu.block(cancel)?;
+                            }
                             progress.items_done += 1;
                             progress.phase = format!(
                                 "{:?} · step {number}/{} · {branch} · block {block}/{BLOCKS}",
@@ -153,6 +209,7 @@ impl Flow {
                             );
                             progress.measure(start.elapsed());
                             observe(&progress);
+                            Ok(())
                         },
                         cancel,
                     )
@@ -199,7 +256,8 @@ impl Flow {
         Ok(SampleReport {
             complete: job.last == job.plan.steps.len(),
             schedule: job.plan,
-            weights: report.clone(),
+            gpu_stage: None,
+            weights: self.weights.report.clone(),
             resumed_after: after,
             checkpoint: job.checkpoint,
             latent: descriptor.with_extension("f32"),
@@ -213,7 +271,7 @@ impl Flow {
         job: &Sampling,
         time: f32,
         image: &Tensor,
-        mut block_done: impl FnMut(u64),
+        mut block_done: impl FnMut(u64) -> Result<()>,
         cancel: &CancellationScope,
     ) -> Result<Tensor> {
         cancel.bail_if_cancelled()?;
@@ -233,8 +291,10 @@ impl Flow {
         if let Some(shape) = &job.shape {
             input = Tensor::f_cat(&[&input, shape], -1)?;
         }
+        // The RNG, Euler update and checkpoint remain on the CPU on both backends.
+        let input = input.f_to_device(image.device())?;
         let mut x = w.linear(&input, "input_layer", true)?;
-        let t = time_embedding(time, kind)?;
+        let t = time_embedding(time, kind)?.f_to_device(image.device())?;
         let hidden = w.linear(&t, "t_embedder.mlp.0", true)?.f_silu()?;
         let encoded = w.linear(&hidden, "t_embedder.mlp.2", true)?.f_silu()?;
         let modulation = w.linear(&encoded, "adaLN_modulation.1", true)?;
@@ -246,7 +306,7 @@ impl Flow {
                 cancel,
             };
             x = block.forward(&x, &modulation, image)?;
-            block_done(index + 1);
+            block_done(index + 1)?;
         }
         cancel.bail_if_cancelled()?;
         let norm = x.f_layer_norm::<&Tensor>([WIDTH], None, None, 1e-5, false)?;
@@ -263,7 +323,7 @@ impl Flow {
             out.size3()? == job.state.size3()?,
             "Network returned unexpected velocity dimensions"
         );
-        Ok(out.f_to_kind(Kind::Float)?)
+        Ok(out.f_to_kind(Kind::Float)?.f_to_device(Device::Cpu)?)
     }
 }
 

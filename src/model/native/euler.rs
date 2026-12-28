@@ -8,9 +8,15 @@ use tch::Tensor;
 
 /// The isolated native CLI controls the process-wide CPU RNG. Serialize seeding
 /// with the draw. A host that shares `LibTorch`'s RNG must coordinate its use.
-pub(super) fn noise(seed: u32, tokens: i64) -> Result<Tensor> {
+pub(super) fn noise(
+    seed: u32,
+    tokens: i64,
+    pass: Option<&super::cuda_pass::CudaPass>,
+) -> Result<Tensor> {
     static DRAW: Mutex<()> = Mutex::new(());
-    super::require_cpu()?;
+    if pass.is_none() {
+        super::require_cpu()?;
+    }
     // LibTorch exposes a process-global seed. Serialize this seed/draw pair for
     // Mesh callers. Hosts using independent RNG consumers should use the worker.
     let _guard = DRAW

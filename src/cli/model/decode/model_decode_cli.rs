@@ -7,7 +7,7 @@ use facet::Facet;
 use figue as args;
 use teamy_cancellation::CancellationScope;
 
-/// Run a sparse VAE pass on CPU and save typed arrays with their receipt.
+/// Run a sparse VAE pass on CPU or CUDA and save typed arrays with their receipt.
 #[derive(Facet, Arbitrary, Debug, PartialEq)]
 #[facet(rename_all = "kebab-case")]
 pub struct ModelDecodeArgs {
@@ -30,6 +30,9 @@ pub struct ModelDecodeArgs {
     /// f32 (default) or bf16.
     #[facet(args::named)]
     pub precision: Option<Precision>,
+    /// Explicit RTX 4090 decoder qualification, f32 only. Requires the guarded CUDA environment.
+    #[facet(args::named, default)]
+    pub cuda: bool,
 }
 impl ModelDecodeArgs {
     #[cfg(not(feature = "native-encoder"))]
@@ -49,7 +52,9 @@ impl ModelDecodeArgs {
         use crate::sdk::Client;
         use crate::sdk::Progress;
         use eyre::ensure;
-        require_cpu()?;
+        if !self.cuda {
+            require_cpu()?;
+        }
         tch::set_num_threads(1);
         ensure!(
             (self.target == DecodeTarget::Texture) == self.guide.is_some(),
@@ -63,12 +68,13 @@ impl ModelDecodeArgs {
             guide: self.guide.map(Into::into),
             output: self.output.into(),
         };
-        let observe = |p: &Progress| tracing::info!(phase=%p.phase,elapsed_ms=p.elapsed_ms,progress=%p.label(),"Native CPU");
-        Ok(CliOutput::facet(SparseDecoder::run_once(
-            &Client::local()?,
-            &request,
-            observe,
-            cancel,
-        )?))
+        let observe = |p: &Progress| tracing::info!(phase=%p.phase,elapsed_ms=p.elapsed_ms,progress=%p.label(),"Native decoder");
+        let client = Client::local()?;
+        let report = if self.cuda {
+            SparseDecoder::run_cuda_once(&client, &request, observe, cancel)?
+        } else {
+            SparseDecoder::run_once(&client, &request, observe, cancel)?
+        };
+        Ok(CliOutput::facet(report))
     }
 }

@@ -1,5 +1,6 @@
 pub mod admission;
 pub mod assemble;
+pub mod compare;
 pub mod decode;
 pub mod encode;
 pub mod inspect;

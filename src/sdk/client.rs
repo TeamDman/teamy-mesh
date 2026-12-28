@@ -1,4 +1,3 @@
-use super::Backend;
 use super::Capabilities;
 use super::JobError;
 use super::JobId;
@@ -243,18 +242,14 @@ impl Client {
         );
         let spec = self.spec(id)?;
         let input = self.job_dir(id)?.join("source");
-        ensure!(
-            file_io::digest(&file_io::read(&input, cancel)?, cancel)? == spec.input_sha256,
-            "The retained input changed"
-        );
         self.submit_revision(
             Request {
                 capability: spec.task,
                 input,
-                output: spec.output,
+                output: spec.output.clone(),
                 settings: spec.settings,
             },
-            spec.recovery_id,
+            Some(&spec),
             cancel,
         )
     }
@@ -285,13 +280,20 @@ impl Client {
     fn submit_revision(
         &self,
         request: Request,
-        recovery_id: Option<JobId>,
+        retained: Option<&JobSpec>,
         cancel: &CancellationScope,
     ) -> Result<JobSnapshot> {
         request.settings.validate()?;
+        let recovery_id = retained.and_then(|s| s.recovery_id.clone());
         let owner = self.admission(request.capability)?;
         if request.capability == Task::GenerateMesh {
             request.settings.validate_for(owner.backend)?;
+            if let Some(previous) = recovery_id.as_ref() {
+                ensure!(
+                    self.status(previous)?.backend == Some(owner.backend),
+                    "Retry with the original native backend, or submit a new job"
+                );
+            }
             game_check()?;
             self.configuration()?.validate(request.settings.variant)?;
         }
@@ -311,6 +313,11 @@ impl Client {
                 (bytes, digest)
             }
         };
+        // Check the exact bytes that will be staged. A separate pre-read
+        // permits a changed source between validation and the second open.
+        if let Some(original) = retained {
+            ensure!(hash == original.input_sha256, "The retained input changed");
+        }
         let output = request.output.map(absolute).transpose()?;
         if let Some(root) = &output {
             ensure!(
@@ -330,8 +337,7 @@ impl Client {
                 input_sha256: hash,
                 created_utc_ms: chrono::Utc::now().timestamp_millis(),
                 generation: owner.generation,
-                recovery_id: (owner.backend == Backend::NativeCpu
-                    && request.capability == Task::GenerateMesh)
+                recovery_id: (owner.backend.native() && request.capability == Task::GenerateMesh)
                     .then(|| recovery_id.unwrap_or_else(|| id.clone())),
             };
             file_io::write_new(&dir.join("source"), &bytes, cancel)?;

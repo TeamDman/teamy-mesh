@@ -1,3 +1,4 @@
+use super::super::cuda_pass::CudaPass;
 use super::grid::Grid;
 use eyre::Result;
 use eyre::ensure;
@@ -42,7 +43,7 @@ impl Neighbors {
     fn gather(features: &Tensor, table: &Tensor) -> Result<Tensor> {
         let (n, neighbors) = table.size2()?;
         ensure!(neighbors == 27, "Expected a 3×3×3 neighborhood");
-        let picks = table.f_reshape([-1])?;
+        let picks = table.f_reshape([-1])?.f_to_device(features.device())?;
         let missing = picks.f_lt(0)?.f_unsqueeze(1)?;
         let mut gathered = features.f_index_select(0, &picks.f_clamp_min(0)?)?;
         let _ = gathered.f_masked_fill_(&missing, 0.0)?;
@@ -57,6 +58,7 @@ impl Neighbors {
         features: &Tensor,
         weight: &Tensor,
         bias: &Tensor,
+        pass: Option<&CudaPass>,
         cancel: &CancellationScope,
         mut emit: impl FnMut(i64, Tensor) -> Result<()>,
     ) -> Result<()> {
@@ -79,6 +81,7 @@ impl Neighbors {
         let lookup = grid.index(cancel)?;
         let mut start = 0;
         for chunk in grid.xyz.chunks(4096) {
+            CudaPass::tile(pass, start / 4096, cancel)?;
             let table = Self::tile(chunk, &lookup, cancel)?;
             let gathered = Self::gather(features, &table)?;
             cancel.bail_if_cancelled()?;
@@ -108,9 +111,10 @@ impl Neighbors {
         features: &Tensor,
         weight: &Tensor,
         bias: &Tensor,
+        pass: Option<&CudaPass>,
         cancel: &CancellationScope,
     ) -> Result<Tensor> {
-        self.project(features, weight, bias, None, cancel)
+        self.project(features, weight, bias, None, pass, cancel)
     }
 
     /// Apply the subdivision gather inside each parent tile. Avoid materializing
@@ -121,6 +125,7 @@ impl Neighbors {
         weight: &Tensor,
         bias: &Tensor,
         children: Option<&[i32]>,
+        pass: Option<&CudaPass>,
         cancel: &CancellationScope,
     ) -> Result<Tensor> {
         cancel.bail_if_cancelled()?;
@@ -155,14 +160,14 @@ impl Neighbors {
         } else {
             [rows, out]
         };
-        let output = Tensor::f_zeros(dims, (kind, Device::Cpu))?;
+        let output = Tensor::f_zeros(dims, (kind, features.device()))?;
         let mut cursor = 0_usize;
         // At most 512 rows for the widest 1024→4096 projection. The temporary
         // matrix and time between cancellation checks stay bounded at each level.
         let chunk = (524_288 / channels).clamp(1, 4096);
         let mut offset = 0;
         while offset < rows {
-            cancel.bail_if_cancelled()?;
+            CudaPass::tile(pass, offset / chunk, cancel)?;
             let n = (rows - offset).min(chunk);
             let table = self.0.f_narrow(0, offset, n)?;
             let gathered = Self::gather(features, &table)?;
@@ -171,8 +176,9 @@ impl Neighbors {
             if let Some(ids) = children {
                 let end = ids.partition_point(|&id| i64::from(id) < (offset + n) * 8);
                 if end > cursor {
-                    let active =
-                        Tensor::f_from_slice(&ids[cursor..end])?.f_sub_scalar(offset * 8)?;
+                    let active = Tensor::f_from_slice(&ids[cursor..end])?
+                        .f_sub_scalar(offset * 8)?
+                        .f_to_device(features.device())?;
                     let selected = result
                         .f_reshape([-1, out / 8])?
                         .f_index_select(0, &active)?;
@@ -215,7 +221,8 @@ mod tests {
                 .f_reshape([3, 3, 3, 3, 2])?;
             let bias = Tensor::f_from_slice(&[3_f32, -2., 0.125])?;
             let features = Tensor::f_arange(12, opts)?.f_cos()?.f_reshape([6, 2])?;
-            let sparse = Neighbors::new(&grid, &scope)?.conv(&features, &kernel, &bias, &scope)?;
+            let sparse =
+                Neighbors::new(&grid, &scope)?.conv(&features, &kernel, &bias, None, &scope)?;
             let rows = Tensor::f_from_slice(&[13_i64, 0, 21, 26, 10, 8])?;
             let input = Tensor::f_zeros([27, 2], opts)?
                 .f_index_copy(0, &rows, &features)?
@@ -256,15 +263,23 @@ mod tests {
                 .f_reshape([4311, 2])?;
             let bias = Tensor::f_from_slice(&[3_f32, -2., 0.125])?;
             let expected =
-                Neighbors::new(&grid, &scope)?.conv(&features, &kernel, &bias, &scope)?;
+                Neighbors::new(&grid, &scope)?.conv(&features, &kernel, &bias, None, &scope)?;
             let mut seen = 0;
-            Neighbors::stream(&grid, &features, &kernel, &bias, &scope, |start, rows| {
-                assert_eq!(start, seen);
-                let n = rows.size2()?.0;
-                assert!(rows.f_equal(&expected.f_narrow(0, start, n)?)?);
-                seen += n;
-                Ok(())
-            })?;
+            Neighbors::stream(
+                &grid,
+                &features,
+                &kernel,
+                &bias,
+                None,
+                &scope,
+                |start, rows| {
+                    assert_eq!(start, seen);
+                    let n = rows.size2()?.0;
+                    assert!(rows.f_equal(&expected.f_narrow(0, start, n)?)?);
+                    seen += n;
+                    Ok(())
+                },
+            )?;
             assert_eq!(seen, 4311);
             Ok(())
         })
@@ -288,13 +303,13 @@ mod tests {
             let b = Tensor::f_arange(16, options)?;
             let keep = [0_i32, 1, 7, 9, 32766, 65536, 65598];
             let full = neighbors
-                .conv(&x, &w, &b, &scope)?
+                .conv(&x, &w, &b, None, &scope)?
                 .f_reshape([-1, 2])?
                 .f_index_select(0, &Tensor::f_from_slice(&keep)?)?;
-            let tiled = neighbors.project(&x, &w, &b, Some(&keep), &scope)?;
+            let tiled = neighbors.project(&x, &w, &b, Some(&keep), None, &scope)?;
             assert!(full.f_equal(&tiled)?);
             let _ = neighbors
-                .project(&x, &w, &b, Some(&[8, 7]), &scope)
+                .project(&x, &w, &b, Some(&[8, 7]), None, &scope)
                 .expect_err("order");
             Ok(())
         })

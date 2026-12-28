@@ -76,7 +76,7 @@ pub(crate) fn game_check() -> Result<()> {
         "A Steam app is running. Mesh has deferred generation"
     );
     ensure!(
-        !super::foreground::game_window(),
+        !super::foreground::game_window()?,
         "Game window active. Mesh has deferred generation"
     );
     Ok(())
@@ -157,6 +157,22 @@ impl GpuLease {
     #[cfg(not(windows))]
     fn claim(_: &Client) -> Result<Self> {
         bail!("Mesh GPU requires the Windows guard")
+    }
+
+    #[cfg(feature = "native-encoder")]
+    pub(crate) fn check_board(cancel: &CancellationScope) -> Result<()> {
+        let mut command = Command::new("nvidia-smi");
+        command.args([
+            "--query-gpu=name,memory.total",
+            "--format=csv,noheader,nounits",
+        ]);
+        let output = probe(hidden(&mut command), cancel, Duration::from_secs(8))?;
+        ensure!(
+            output.trim() == "NVIDIA GeForce RTX 4090, 24564",
+            "Expected the single qualified RTX 4090"
+        );
+        cancel.bail_if_cancelled()?;
+        game_check()
     }
 
     pub(crate) fn acquire(

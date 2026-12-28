@@ -36,6 +36,14 @@ impl Rope {
             sin: angle.f_sin()?,
         })
     }
+    /// Generate phases once with identical CPU math for both devices.
+    pub(super) fn on_device(self, device: Device) -> Result<Self> {
+        Ok(Self {
+            cos: self.cos.f_to_device(device)?,
+            sin: self.sin.f_to_device(device)?,
+            patches: self.patches,
+        })
+    }
     pub(super) fn apply(&self, x: &Tensor) -> Result<Tensor> {
         let prefix = x.f_narrow(2, 0, 5)?;
         let grid = x.f_narrow(2, 5, self.patches)?;

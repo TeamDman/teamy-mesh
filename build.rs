@@ -4,17 +4,65 @@ mod icon_file;
 mod mark;
 use std::env;
 use std::fmt::Arguments;
+use std::fs;
 use std::path::Path;
+use std::path::PathBuf;
 use std::process::Command;
 use std::time::SystemTime;
 use std::time::UNIX_EPOCH;
 
 fn main() -> Result<(), String> {
     add_build_script_inputs();
+    configure_accelerator()?;
     add_exe_resources()?;
     add_git_metadata();
     add_build_timestamp()?;
     Ok(())
+}
+
+/// Use the same pinned libraries as torch-sys. Native CUDA also requires
+/// local CUDA headers for its allocator limit. No nvcc or SDK linking.
+fn configure_accelerator() -> Result<(), String> {
+    cargo_instruction(format_args!("rustc-check-cfg=cfg(mesh_cuda_sdk)"));
+    if env::var_os("CARGO_FEATURE_NATIVE_ENCODER").is_none() {
+        return Ok(());
+    }
+    cargo_instruction(format_args!("rerun-if-env-changed=LIBTORCH"));
+    let libtorch = env::var_os("LIBTORCH").ok_or("Set LIBTORCH. See scripts/Use-MeshTorch.ps1")?;
+    let mut build = cc::Build::new();
+    build
+        .cpp(true)
+        .include(Path::new(&libtorch).join("include"))
+        .file("src/model/native/accelerator.cpp")
+        .warnings(false)
+        .debug(false);
+    if build.get_compiler().is_like_msvc() {
+        let version = Path::new(&libtorch).join("build-version");
+        cargo_instruction(format_args!("rerun-if-changed={}", version.display()));
+        cargo_instruction(format_args!("rerun-if-env-changed=CUDA_PATH"));
+        if let Some(sdk) = env::var_os("CUDA_PATH").map(PathBuf::from)
+            && sdk.is_absolute()
+            && sdk.join("include/cuda_runtime_api.h").is_file()
+            && fs::read_to_string(version).is_ok_and(|v| v.trim() == "2.11.0+cu128")
+        {
+            build
+                .define("MESH_CUDA_SDK", None)
+                .include(sdk.join("include"));
+            cargo_instruction(format_args!("rustc-cfg=mesh_cuda_sdk"));
+            cargo_instruction(format_args!("rustc-link-lib=dylib=c10_cuda"));
+            cargo_instruction(format_args!("rustc-link-lib=dylib=torch_cuda"));
+        }
+        build
+            .flag("/std:c++17")
+            .flag("/EHsc")
+            .flag("/Zc:__cplusplus")
+            .flag("/bigobj");
+    } else {
+        build.flag("-std=c++17");
+    }
+    build
+        .try_compile("teamy_mesh_accelerator")
+        .map_err(|e| e.to_string())
 }
 
 /// Cargo consumes these stdout instructions before the runtime logger exists.

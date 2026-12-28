@@ -31,6 +31,21 @@ impl Snapshot {
         }
     }
 
+    /// Both generation buttons use the same validated settings as submission.
+    #[cfg(feature = "desktop")]
+    pub(crate) fn settings_issue(&self) -> Option<String> {
+        if !self.generation_ready() {
+            return None;
+        }
+        self.studio
+            .current()
+            .settings
+            .for_backend(self.worker.backend)
+            .validate_for(self.worker.backend)
+            .err()
+            .map(|issue| issue.to_string())
+    }
+
     #[must_use]
     pub fn generation_ready(&self) -> bool {
         self.worker.running

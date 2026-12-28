@@ -10,7 +10,7 @@ Run these checks from the repository root in a dedicated PowerShell 7.4 process.
 .\scripts\Test-Windows.ps1 -Admission
 ```
 
-The Windows run passed 52 default unit tests, 18 integration tests and 66 tests with the native feature set. Some tests run in both configurations. The default suite covers asynchronous worker control, CLI discovery, malformed GLBs, input preparation, reconstruction, worker admission, output conflicts and cancellation. The native set also checks attention, positions, resume validation, spatial neighborhoods and streaming across convolution tiles.
+The Windows run passed 54 default unit tests, 18 integration tests and 69 tests with the native feature set. Some tests run in both configurations. The default suite covers asynchronous worker control, CLI discovery, malformed GLBs, input preparation, reconstruction, worker admission, output conflicts and cancellation. The native set also checks attention, positions, resume validation, spatial neighborhoods and streaming across convolution tiles.
 
 The standard virtual studio test produced 16 captures across five window sizes. The optional admission check produced a seventeenth frame with the selected GPU estimate and verified that no generation worker started. With `-VolumeRun` set to the completed caddy test ID, the same test saved three additional frames. The 32³ view showed 3,269 occupied cells, and the 64³ view showed 13,422. Back and forward restored the correct GLB or verified grid, and a grid-only export was rejected. The standalone launcher also opened a private headless 20,000-triangle demo, saved a 1320 × 840 screenshot, closed and exited successfully. The sizes in points were 1320 × 840, 1280 × 800, 960 × 640, 720 × 560 and 480 × 360. The smaller windows used 125%, 150% and 200% scale, respectively. Inspected the textured viewport, topology, tabs, settings, source and in-progress states for clipped content. The screenshots use the application's egui paint commands and a software rasterizer. A separate no-paint test sends Show, Resize, Hide and Close through the window command channel and asserts the commands returned by eframe’s hidden logic pass. It creates no OS window. Foreground native dialogs, display migration and physical input remain manual checks.
 
@@ -134,12 +134,33 @@ To check the first Turbo step for each sparse stage and the full-resolution deco
 ```powershell
 .\scripts\Test-CaddyFlows.ps1 -WorkerRun $case -ReferenceMachine $connection
 .\scripts\Test-Structure.ps1 -Run $case -CaddyRun $case -ReferenceMachine $connection
-.\scripts\Test-CaddyDecoders.ps1 -WorkerRun $case -ReferenceMachine $connection
+$decoders = [guid]::NewGuid().ToString('N')
+.\scripts\Test-CaddyDecoders.ps1 -WorkerRun $case -Run $decoders -ReferenceMachine $connection
 ```
 
 With the final native caddy latent as input, the independent CPU structure decoder agreed on all 32,768 occupancy decisions. Comparing all 262,144 logits gave RMSE 8.446e-5 and peak absolute error 5.341e-4. The isolated cascade reproduced the complete 262,144-byte fine grid, including all 13,422 occupied cells, in 212.2 seconds.
 
 The full decoder check runs the coarse cascade and the detailed shape and material pair separately. Use `-Groups cascade` or `-Groups detail` to rerun just one group. The reference receives individual read-only input files, with hashes checked on the host and in the container. It loads no GPU device. The report records all file-level differences before applying the same thresholds as the small fixture.
+
+### Detailed decoder discrepancy
+
+The strict full-resolution comparison **failed** on identical caddy inputs. The isolated CPU pass took 1,438.8 seconds. The first three subdivision masks matched. At the fourth level, parent row 733,511 had mask 247 in the reference and 119 in Rust. That changes only child 7. Keeping the original zero threshold, the reference generated 3,458,721 vertices and 6,929,640 triangles. Rust generated 3,458,720 vertices and 6,929,634 triangles.
+
+The diagnostic below verifies the inputs, condition, weights and output digests. It follows each child’s path from a common root cell to match rows even after an insertion. It counts a pair of triangles as equal only when its mapped indices, winding and diagonal match. An otherwise valid command returns a diagnostic even when `passed` is false. The script enforces a failing exit code for a failed strict comparison.
+
+```powershell
+$pair = ".scratch/native-worker-$case/probes"
+$packet = ".scratch/caddy-decoders-$decoders/detail/reference.bin"
+& $mesh --output-format json model compare --surface "$pair/decode-Surface" --appearance "$pair/decode-Texture" --reference $packet
+.\scripts\Test-CaddyDecoders.ps1 -WorkerRun $case -Run $decoders -CheckOnly
+```
+
+The measurement covered all 3,458,720 shared cells and found 3,464,790 matching oriented triangle pairs. The small 44-cell fixture continued to pass with all 879 pairs and every subdivision bit identical.
+
+| Shared quantities | Values | RMSE | Peak | Above limit |
+| --- | ---: | ---: | ---: | ---: |
+| Position components | 10,376,160 | 4.724e-8 | 0.00012395 | 6 above 0.00002 |
+| Material channels | 20,752,320 | 1.092e-7 | 0.00012317 | 0 above 0.003 |
 
 ## Comparing complete sampling schedules
 
@@ -157,6 +178,28 @@ After an interruption, repeat the last command with the same IDs. The reference 
 The [pinned Euler implementation](https://github.com/Comfy-Org/ComfyUI/blob/03d670becbc2b198c19a150d436eeea2b853e2a0/comfy/k_diffusion/sampling.py#L169-L190) has no per-step history beyond the sample and sigma pair when churn is zero. The probe saves an output after each interval. A packet links to its predecessor by SHA-256 and records its conditioning, mask, shape, seed, weights, actual sigmas, guidance and PyTorch version. The host rejects a damaged or noncontiguous chain. The container verifies its restart input again. The format test uses synthetic byte arrays to exercise truncation, corruption, out-of-order records and restart.
 
 A per-step report under `.scratch/caddy-schedule-<run>/<stage>` records the sample digest and errors against its matched native result. The check requires identical float32 sigma pairs and guidance. Both full and active-channel RMSE must be at most 0.00002 and the maximum absolute error at most 0.0005. Failed numerical comparisons remain in the report and fail the command. Each reference packet stays local.
+
+## Native CUDA comparisons
+
+Use the native worker build with the cu128 LibTorch distribution and local CUDA headers. Use a dedicated shell. The tests use the synthetic tea caddy and the isolated CPU packets from the preceding procedures. They verify the source, weights, settings and reference identities. Set `$case` to the retained native CPU worker run, `$tokens` to a conditioning comparison, `$grid` to the matching caddy structure comparison, `$detail` to the caddy decoder comparison and `$schedule` to the caddy schedule run. The commands never start a VM.
+
+```powershell
+$dense = [guid]::NewGuid().ToString('N')
+$flows = [guid]::NewGuid().ToString('N')
+$decode = [guid]::NewGuid().ToString('N')
+$control = [guid]::NewGuid().ToString('N')
+$inputs = @{WorkerRun=$case;ConditioningRun=$tokens;StructureRun=$grid}
+.\scripts\Test-CudaDense.ps1 @inputs -Run $control -Cpu
+.\scripts\Test-CudaDense.ps1 @inputs -Run $dense
+.\scripts\Test-CudaFlow.ps1 -WorkerRun $case -Run $flows -Stages structure -Through 1 -ReferenceRun $schedule
+.\scripts\Test-CudaFlow.ps1 -WorkerRun $case -Run $flows -Resume -Stages structure,shape512,shape1024,texture -Through 0
+$packet = Join-Path $PWD ".scratch/caddy-decoders-$detail/detail/reference.bin"
+.\scripts\Test-CudaDecoders.ps1 -WorkerRun $case -Reference $packet -Run $decode
+```
+
+The conditioning test compares 512 and 1024 features at the original thresholds. Structure decoding compares all 262,144 logits from the same caddy sample and requires the exact pooled grid. Flow comparison checks every requested float32 checkpoint against the native CPU trajectory. Add `-ReferenceRun $schedule` to compare all selected steps with completed independent CPU packets. For sparse decoders the exact grid, subdivision decisions, triangle order and numerical limits still apply. Each script accepts `-CheckOnly` to inspect saved results without loading a model. A numerical discrepancy fails the script and leaves the comparison available.
+
+For the worker test use `Test-NativeWorker.ps1 -Backend native-cuda -Mode Resume` to cancel and restart, or `-Mode Complete -KeepProbeOutputs` for a full prediction and export-only revision. Give each run a fresh `-Run` value. The GUI test uses a private headless window. No test unloads another application to make room.
 
 ## Isolated GPU worker
 

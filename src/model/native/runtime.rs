@@ -1,8 +1,11 @@
 use super::native_job::NativeJob;
 use super::pipeline::Pipeline;
 use super::require_cpu;
+use crate::model::Stage;
 use crate::reference::game_check;
+use crate::sdk::Backend;
 use crate::sdk::Client;
+use crate::sdk::Exporter;
 use crate::sdk::JobSpec;
 use crate::sdk::Variant;
 use crate::worker::Artifact;
@@ -19,13 +22,23 @@ use tempfile::Builder;
 pub(crate) struct NativeRuntime {
     client: Client,
     resident: Option<Pipeline>,
+    cuda: bool,
 }
 
 impl NativeRuntime {
-    pub(crate) fn discover(client: &Client, cancel: &CancellationScope) -> Result<Self> {
+    pub(crate) fn discover(
+        client: &Client,
+        backend: Backend,
+        cancel: &CancellationScope,
+    ) -> Result<Self> {
         cancel.bail_if_cancelled()?;
         require_cpu()?;
         let config = client.configuration()?;
+        let cuda = backend == Backend::NativeCuda;
+        if cuda {
+            config.validate(Variant::Turbo)?;
+            super::cuda_child::validate_runtime()?;
+        }
         if let Err(turbo) = config.validate(Variant::Turbo) {
             config
                 .validate(Variant::Stock)
@@ -35,6 +48,7 @@ impl NativeRuntime {
         Ok(Self {
             client: client.clone(),
             resident: None,
+            cuda,
         })
     }
     pub(crate) fn loaded(&self) -> Option<Variant> {
@@ -94,13 +108,29 @@ impl NativeRuntime {
         #[cfg(windows)]
         memory_check(warm)?;
         if self.resident.is_none() {
-            self.resident = Some(Pipeline::new(&self.client, variant)?);
+            self.resident = Some(Pipeline::new(&self.client, variant, self.cuda)?);
         }
         let pipeline = self
             .resident
             .as_mut()
             .ok_or_else(|| eyre::eyre!("No CPU pipeline"))?;
         let export_only = pipeline.can_reuse(&job);
+        // Skip expensive encoding for a fresh job when there is no GPU
+        // capacity. Retries and cached revisions may require no device at
+        // all. Every actual pass rechecks under the common lease.
+        if self.cuda && !export_only {
+            let checkpoint = recovery
+                .as_deref()
+                .map(|dir| super::recovery::path_for(dir, Stage::Structure).try_exists())
+                .transpose()?
+                .unwrap_or(false);
+            if !checkpoint {
+                reporter.stage("Checking GPU before image encoding")?;
+                self.client
+                    .gpu_admission(variant, Exporter::Hybrid, cancel)?
+                    .require("native CUDA generation")?;
+            }
+        }
         let (bytes, reused_decode) = match pipeline.generate(&mut job, source) {
             Ok(bytes) => bytes,
             Err(error) => {
@@ -121,7 +151,7 @@ impl NativeRuntime {
         Ok(Artifact {
             bytes,
             stage_seconds,
-            gpu_stages: Vec::new(),
+            gpu_stages: reporter.gpu_stages()?,
             worker_ms: Some(u64::try_from(started.elapsed().as_millis())?),
             warm: Some(warm),
             reused_decode: Some(reused_decode),
@@ -145,7 +175,7 @@ fn memory_check(warm: bool) -> Result<()> {
     let gib = if warm { 8_u64 } else { 21_u64 };
     ensure!(
         status.ullAvailPhys >= gib * (1 << 30),
-        "Native CPU generation needs {gib} GiB free host RAM. Current free bytes {}",
+        "Native generation needs {gib} GiB free host RAM. Current free bytes {}",
         status.ullAvailPhys
     );
     Ok(())

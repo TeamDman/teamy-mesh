@@ -1,4 +1,7 @@
 use super::super::Weights;
+use super::super::cuda_mailbox::CudaMailbox;
+use super::super::cuda_pass::CudaPass;
+use super::super::cuda_stage::CudaStage;
 use super::decode_request::DecodeRequest;
 use super::decoded::Decoded;
 use super::dual::Dual;
@@ -11,6 +14,7 @@ use super::state::State;
 use crate::file_io;
 use crate::model::DecodeReport;
 use crate::model::DecodeTarget;
+use crate::model::Precision;
 use crate::model::Role;
 use crate::sdk::Client;
 use crate::sdk::Progress;
@@ -22,6 +26,7 @@ use std::fs::File;
 use std::path::absolute;
 use std::sync::Arc;
 use std::time::Instant;
+use tch::Device;
 use tch::Kind;
 use tch::Tensor;
 use tch::no_grad;
@@ -69,12 +74,30 @@ impl SparseDecoder {
         observe: impl FnMut(&Progress),
         cancel: &CancellationScope,
     ) -> Result<Self> {
+        Self::load_on(client, lease, target, observe, None, cancel)
+    }
+
+    fn load_on(
+        client: &Client,
+        lease: Arc<File>,
+        target: DecodeTarget,
+        observe: impl FnMut(&Progress),
+        pass: Option<&CudaPass>,
+        cancel: &CancellationScope,
+    ) -> Result<Self> {
         cancel.bail_if_cancelled()?;
         let (role, prefix, expected) = match target {
             DecodeTarget::Cascade | DecodeTarget::Surface => (Role::Shape, "shape_dec.", 292),
             DecodeTarget::Texture => (Role::Texture, "txt_dec.", 284),
         };
-        let weights = Weights::load(&client.configuration()?, role, prefix, observe, cancel)?;
+        let weights = Weights::load_on(
+            &client.configuration()?,
+            role,
+            prefix,
+            observe,
+            pass,
+            cancel,
+        )?;
         ensure!(
             weights.len() == expected,
             "Unexpected sparse decoder tensor count"
@@ -113,6 +136,58 @@ impl SparseDecoder {
         decoder.decode_prepared(req, inputs, observe, cancel)
     }
 
+    /// Decode a single sparse stage on the guarded accelerator in a private process.
+    /// The caller must arrange for this process to exit after returning the receipt.
+    ///
+    /// # Errors
+    /// Rejects CPU-only environments, other devices, concurrent owners, unverified
+    /// weights, wrong input sizes, inadequate reservations and cancellations.
+    pub fn run_cuda_once(
+        client: &Client,
+        req: &DecodeRequest,
+        observe: impl FnMut(&Progress),
+        cancel: &CancellationScope,
+    ) -> Result<DecodeReport> {
+        cancel.bail_if_cancelled()?;
+        ensure!(
+            req.precision == Precision::F32,
+            "CUDA sparse decoding supports only f32"
+        );
+        let (owner, mailbox) = CudaMailbox::attach_decoder(client, req)?;
+        let lease = Arc::new(owner);
+        CudaMailbox::supervise(mailbox, observe, cancel, |mut observe| {
+            let mut inputs = Inputs::prepare(req, cancel)?;
+            let limit = if req.target == DecodeTarget::Cascade {
+                3_269
+            } else {
+                13_422
+            };
+            ensure!(
+                inputs.latent.grid.xyz.len() <= limit,
+                "CUDA decoder exceeds {limit} input cells"
+            );
+            let mut pass = CudaPass::start(client, cancel)?;
+            pass.before("sparse decoder parameter read", cancel)?;
+            let mut network = Self::load_on(
+                client,
+                Arc::clone(&lease),
+                req.target,
+                &mut observe,
+                Some(&pass),
+                cancel,
+            )?;
+            pass.before("sparse decoder transfer", cancel)?;
+            network.weights.move_to_cuda(&mut pass, cancel)?;
+            inputs.latent.features = inputs.latent.features.f_to_device(Device::Cuda(0))?;
+            pass.before("sparse decoder evaluation", cancel)?;
+            let (decoded, mut report, start) =
+                network.compute(req, inputs, &mut observe, Some(&pass), cancel)?;
+            drop(network);
+            report.gpu_stage = Some(pass.finish(CudaStage::Decode(req.target).label())?);
+            Self::save(decoded, report, start, observe, cancel)
+        })
+    }
+
     fn decode_prepared(
         &self,
         req: &DecodeRequest,
@@ -120,6 +195,18 @@ impl SparseDecoder {
         mut observe: impl FnMut(&Progress),
         cancel: &CancellationScope,
     ) -> Result<DecodeReport> {
+        let (decoded, report, start) = self.compute(req, inputs, &mut observe, None, cancel)?;
+        Self::save(decoded, report, start, observe, cancel)
+    }
+
+    fn compute(
+        &self,
+        req: &DecodeRequest,
+        inputs: Inputs,
+        mut observe: impl FnMut(&Progress),
+        pass: Option<&CudaPass>,
+        cancel: &CancellationScope,
+    ) -> Result<(Decoded, DecodeReport, Instant)> {
         let texture = req.target == DecodeTarget::Texture;
         ensure!(
             texture == (self.weights.report.role == Role::Texture),
@@ -133,6 +220,7 @@ impl SparseDecoder {
         let mut report = DecodeReport {
             target: req.target,
             precision: req.precision,
+            gpu_stage: None,
             weights: self.weights.report.clone(),
             occupancy_sha256: latent.occupancy_sha256.clone(),
             latent_sha256: latent.sample_sha256.clone(),
@@ -152,6 +240,9 @@ impl SparseDecoder {
         observe(&report.progress);
         let mut step = |name: &str, n: Option<usize>| -> Result<()> {
             cancel.bail_if_cancelled()?;
+            if let Some(gpu) = pass {
+                gpu.block(cancel)?;
+            }
             if let Some(n) = n {
                 report.grid_counts.push(n);
             }
@@ -161,10 +252,20 @@ impl SparseDecoder {
             observe(&report.progress);
             Ok(())
         };
-        let decoded = no_grad(|| self.run(req.target, latent, guide, &mut step, cancel))?;
+        let decoded = no_grad(|| self.run(req.target, latent, guide, &mut step, pass, cancel))?;
+        Ok((decoded, report, start))
+    }
+
+    fn save(
+        decoded: Decoded,
+        mut report: DecodeReport,
+        start: Instant,
+        mut observe: impl FnMut(&Progress),
+        cancel: &CancellationScope,
+    ) -> Result<DecodeReport> {
         decoded.save(&mut report, cancel)?;
         report.progress.items_done += 1;
-        report.progress.phase = format!("{:?} · saved", req.target);
+        report.progress.phase = format!("{:?} · saved", report.target);
         report.progress.measure(start.elapsed());
         let bytes = facet_json::to_string(&report)?;
         file_io::write_new(&report.output.join("decode.json"), bytes.as_bytes(), cancel)?;
@@ -178,16 +279,21 @@ impl SparseDecoder {
         latent: Latent,
         mut guide: Guide,
         mut step: impl FnMut(&str, Option<usize>) -> Result<()>,
+        pass: Option<&CudaPass>,
         cancel: &CancellationScope,
     ) -> Result<Decoded> {
         let layers = Layers {
             weights: &self.weights,
+            pass,
             cancel,
         };
         let projected = self.weights.linear(&latent.features, "from_latent", true)?;
         let mut group = State::new(latent.grid, projected, cancel)?;
         step("projection", None)?;
         for (level, count) in BLOCKS.into_iter().enumerate() {
+            if let Some(gpu) = pass {
+                gpu.before(&format!("{target:?} sparse level {level}"), cancel)?;
+            }
             for block in 0..count {
                 let name = format!("blocks.{level}.{block}");
                 layers.residual(&mut group, &name)?;
@@ -207,7 +313,7 @@ impl SparseDecoder {
             if level + 1 == BLOCKS.len() {
                 let out = layers.finish(group, &key, &next, &picks)?;
                 step(&format!("{}³ grid", next.side), Some(next.xyz.len()))?;
-                return Self::finish(target, &next, &out, guide, cancel);
+                return Self::finish(target, &next, &out.f_to_device(Device::Cpu)?, guide, cancel);
             }
             group = layers.expand(group, &key, next, &picks)?;
             step(

@@ -4101,6 +4101,7 @@ name = "teamy-mesh"
 version = "0.1.0"
 dependencies = [
  "arbitrary",
+ "cc",
  "chrono",
  "color-eyre",
  "crossterm",

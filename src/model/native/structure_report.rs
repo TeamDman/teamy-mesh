@@ -1,6 +1,7 @@
 use super::Comparison;
 use crate::model::Precision;
 use crate::model::WeightReport;
+use crate::sdk::GpuStageMemory;
 use crate::sdk::Progress;
 use facet::Facet;
 use std::path::PathBuf;
@@ -9,6 +10,9 @@ use std::path::PathBuf;
 #[derive(Clone, Debug, Facet, PartialEq)]
 pub struct StructureReport {
     pub weights: WeightReport,
+    /// Present only for an explicitly selected, completed device pass.
+    #[facet(default)]
+    pub gpu_stage: Option<GpuStageMemory>,
     pub precision: Precision,
     pub latent_sha256: String,
     pub logits_sha256: String,

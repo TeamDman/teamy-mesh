@@ -1,0 +1,217 @@
+use super::Flow;
+use super::SampleReport;
+use super::SampleRequest;
+use super::Sampling;
+use super::cuda_mailbox::CudaMailbox;
+use crate::model::Precision;
+use crate::reference::GpuLease;
+use crate::sdk::Client;
+use crate::sdk::GpuStageMemory;
+use crate::sdk::Progress;
+use crate::sdk::Settings;
+use crate::sdk::Variant;
+use eyre::Result;
+use eyre::ensure;
+use std::cell::RefCell;
+use std::env;
+use std::sync::Arc;
+use tch::Device;
+use teamy_cancellation::CancellationScope;
+
+unsafe extern "C" {
+    fn mesh_accelerator(operation: i32, stats: *mut i64) -> i32;
+}
+
+/// The pinned ABI has no accelerator memory-statistics wrapper in tch 0.24.
+fn accelerator(operation: i32) -> Result<[u64; 4]> {
+    let mut values = [0_i64; 4];
+    // SAFETY: The C shim has a no-throw ABI, writes at most four aligned
+    // int64_t counters, and retains no pointer. It only observes device 0.
+    let status = unsafe { mesh_accelerator(operation, values.as_mut_ptr()) };
+    ensure!(
+        status == 0,
+        "LibTorch accelerator operation {operation} failed ({status})"
+    );
+    ensure!(
+        values.iter().all(|&v| v >= 0),
+        "Negative allocator statistics"
+    );
+    Ok(values.map(i64::unsigned_abs))
+}
+
+fn validate_request(request: &SampleRequest) -> Result<()> {
+    ensure!(
+        request.variant == Variant::Turbo && request.precision == Precision::F32,
+        "CUDA flow qualification supports Turbo f32 only"
+    );
+    Ok(())
+}
+
+fn check_environment() -> Result<()> {
+    super::cuda_child::validate_runtime()?;
+    for (key, value) in [
+        ("CUDA_VISIBLE_DEVICES", "0"),
+        ("CUDA_DEVICE_ORDER", "PCI_BUS_ID"),
+        ("NVIDIA_TF32_OVERRIDE", "0"),
+        ("PYTORCH_ALLOC_CONF", "per_process_memory_fraction:0.5"),
+    ] {
+        ensure!(
+            env::var(key).as_deref() == Ok(value),
+            "Incorrect {key}. Use scripts/Use-MeshTorch.ps1 -Cuda in a private shell"
+        );
+    }
+    Ok(())
+}
+
+/// A CUDA stage is a short, exclusive pass. No other model type, exporter or
+/// variant is silently substituted. Use the measured *whole* Turbo Hybrid
+/// envelope, including setup and the 2 GiB reserve, for initial qualification.
+pub(super) struct CudaPass {
+    lease: RefCell<GpuLease>,
+    baseline: [u64; 4],
+}
+
+impl CudaPass {
+    pub(super) fn start(client: &Client, cancel: &CancellationScope) -> Result<Self> {
+        check_environment()?;
+        let mut lease = GpuLease::acquire(client, Settings::default(), cancel)?;
+        lease.before_stage(
+            Settings::default(),
+            "LibTorch CUDA initialization",
+            None,
+            cancel,
+        )?;
+        // Require the intended board, not a remapped GPU or a multi-board host.
+        GpuLease::check_board(cancel)?;
+        let probe = tch::Tensor::f_zeros([1], (tch::Kind::Float, Device::Cuda(0)))?;
+        drop(probe);
+        let _ = accelerator(4)?;
+        let _ = accelerator(3)?;
+        let baseline = accelerator(1)?;
+        ensure!(
+            baseline[0] == 0 && baseline[2] == 0,
+            "Expected a fresh CUDA allocator"
+        );
+        Ok(Self {
+            lease: RefCell::new(lease),
+            baseline,
+        })
+    }
+    pub(super) fn before(&self, stage: &str, cancel: &CancellationScope) -> Result<()> {
+        let reserved = accelerator(2)?[0];
+        self.lease.try_borrow_mut()?.before_stage(
+            Settings::default(),
+            stage,
+            Some(u32::try_from(reserved >> 20)?),
+            cancel,
+        )
+    }
+    pub(super) fn monitor(&self, cancel: &CancellationScope) -> Result<()> {
+        self.lease.try_borrow_mut()?.monitor(cancel)
+    }
+    pub(super) fn block(&self, cancel: &CancellationScope) -> Result<()> {
+        let _ = accelerator(0)?;
+        self.monitor(cancel)
+    }
+    /// Keep a bounded number of sparse tiles outstanding in the CUDA stream.
+    pub(super) fn tile(pass: Option<&Self>, index: i64, cancel: &CancellationScope) -> Result<()> {
+        cancel.bail_if_cancelled()?;
+        if let Some(gpu) = pass
+            && index % 16 == 0
+        {
+            gpu.block(cancel)?;
+        }
+        Ok(())
+    }
+
+    pub(super) fn finish(&self, stage: String) -> Result<GpuStageMemory> {
+        let [reserved, peak, allocated, active_peak] = accelerator(3)?;
+        ensure!(
+            reserved == 0 && allocated == 0,
+            "CUDA still holds {allocated} allocated bytes and {reserved} reserved bytes after cache release"
+        );
+        let row = GpuStageMemory {
+            stage,
+            reserved_before_bytes: self.baseline[0],
+            peak_reserved_bytes: peak,
+            incremental_reserved_bytes: peak
+                .checked_sub(self.baseline[0])
+                .ok_or_else(|| eyre::eyre!("Invalid allocator peak"))?,
+            allocated_before_bytes: self.baseline[2],
+            peak_allocated_bytes: active_peak,
+        };
+        ensure!(
+            row.valid() && peak > 0 && active_peak > 0 && peak <= 12_288 << 20,
+            "Invalid or oversized CUDA stage allocation"
+        );
+        Ok(row)
+    }
+}
+
+impl Drop for CudaPass {
+    fn drop(&mut self) {
+        if let Err(e) = accelerator(3) {
+            tracing::error!(error=%e, "Failed to empty this process's CUDA cache before exit");
+        }
+    }
+}
+
+pub(crate) fn sample_cuda(
+    client: &Client,
+    request: &SampleRequest,
+    observe: impl FnMut(&Progress),
+    cancel: &CancellationScope,
+) -> Result<SampleReport> {
+    cancel.bail_if_cancelled()?;
+    validate_request(request)?;
+    let (lease, mailbox) = CudaMailbox::attach(client, request)?;
+    let owner = Arc::new(lease);
+    let recovery = mailbox.as_ref().map(|parent| parent.recovery.clone());
+    CudaMailbox::supervise(mailbox, observe, cancel, |mut notify| {
+        let mut pass = CudaPass::start(client, cancel)?;
+        // All tensor owners drop before the lease, including on failure.
+        let mut result = {
+            let mut job = Sampling::prepare_on(request, Some(&pass), cancel)?;
+            ensure!(
+                job.checkpoint.tokens <= 13_422,
+                "The CUDA pass exceeds the qualified token count"
+            );
+            if let Some(folder) = recovery {
+                ensure!(
+                    job.recover(&folder, cancel)?.is_none(),
+                    "Parent requested an already complete flow"
+                );
+            }
+            pass.before("native flow parameter read", cancel)?;
+            let mut network = Flow::load_on(
+                client,
+                Arc::clone(&owner),
+                request.stage,
+                request.variant,
+                &mut notify,
+                Some(&pass),
+                cancel,
+            )?;
+            pass.before("native flow device transfer", cancel)?;
+            network.move_to_cuda(&mut pass, cancel)?;
+            job.image = job.image.f_to_device(Device::Cuda(0))?;
+            job.rotation.move_to_cuda()?;
+            pass.before("native flow evaluation", cancel)?;
+            network.execute(
+                job,
+                notify,
+                |step| {
+                    let root = request
+                        .output
+                        .parent()
+                        .ok_or_else(|| eyre::eyre!("Missing CUDA stage folder"))?;
+                    CudaMailbox::checkpoint(root, &step)
+                },
+                Some(&mut pass),
+                cancel,
+            )?
+        };
+        result.gpu_stage = Some(pass.finish(format!("{:?}", request.stage))?);
+        Ok(result)
+    })
+}

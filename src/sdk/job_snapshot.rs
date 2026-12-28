@@ -1,4 +1,5 @@
 use super::Backend;
+use super::GpuStageMemory;
 use super::JobCheckpoint;
 use super::JobError;
 use super::JobId;
@@ -38,7 +39,11 @@ pub struct JobSnapshot {
     pub backend: Option<Backend>,
     #[facet(default)]
     pub stage_progress: Option<Progress>,
-    /// Acknowledged CPU checkpoint, retained across later stages and cancellation.
+    /// Native device passes with measured allocator peaks, retained on failure or cancellation.
+    /// The reference worker supplies its full list when the result arrives.
+    #[facet(default)]
+    pub gpu_stages: Vec<GpuStageMemory>,
+    /// Acknowledged native checkpoint, retained across later stages and cancellation.
     #[facet(default)]
     pub last_checkpoint: Option<JobCheckpoint>,
     /// Latest validated native grid. Never treated as an exported result.
@@ -70,11 +75,20 @@ impl JobSnapshot {
             progress: Progress::queued(size),
             backend: None,
             stage_progress: None,
+            gpu_stages: Vec::new(),
             last_checkpoint: None,
             volume: None,
             result: None,
             error: None,
         }
+    }
+    /// Completed allocator measurements. Older records kept these only in the result.
+    /// A peak belongs to one stage. The reference may nest stages, so do not sum them.
+    #[must_use]
+    pub fn measured_gpu_stages(&self) -> &[GpuStageMemory] {
+        self.result
+            .as_ref()
+            .map_or(&self.gpu_stages, |value| &value.gpu_stages)
     }
     pub(crate) fn update(&mut self, p: Progress) {
         self.stage.clone_from(&p.phase);

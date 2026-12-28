@@ -1,15 +1,16 @@
 use super::grid::Grid;
 use crate::file_io;
+use crate::model::DecodeReport;
+use crate::model::decode_report::GUIDE_MAGIC;
 use eyre::Result;
 use eyre::ensure;
 use sha2::Digest;
 use sha2::Sha256;
 use std::path::Path;
+use tch::Device;
 use tch::Kind;
 use tch::Tensor;
 use teamy_cancellation::CancellationScope;
-
-const MAGIC: &[u8; 8] = b"MSHDIV01";
 
 #[derive(Debug, Default)]
 pub(super) struct Guide(pub(super) Vec<Vec<u8>>);
@@ -20,7 +21,7 @@ impl Guide {
             self.0.len() == 4 && occupancy.len() == 64,
             "Invalid surface subdivision data"
         );
-        let mut bytes = MAGIC.to_vec();
+        let mut bytes = GUIDE_MAGIC.to_vec();
         bytes.extend(occupancy.as_bytes());
         for level in &self.0 {
             bytes.extend(u32::try_from(level.len())?.to_le_bytes());
@@ -37,36 +38,11 @@ impl Guide {
         cancel: &CancellationScope,
     ) -> Result<(Self, String)> {
         let bytes = file_io::read_limited(path, 4 * 1024 * 1024, cancel)?;
-        ensure!(
-            bytes.len() >= 8 + 64 + 16 + 32
-                && bytes.starts_with(MAGIC)
-                && &bytes[8..72] == occupancy.as_bytes(),
-            "Guide belongs to a different occupancy grid"
-        );
-        let (data, checksum) = bytes.split_at(bytes.len() - 32);
-        ensure!(
-            &*Sha256::digest(data) == checksum,
-            "Damaged subdivision guide"
-        );
-        let mut rest = &data[72..];
-        let mut expected = grid.xyz.len();
-        let mut guide = Self::default();
-        for _ in 0..4 {
-            ensure!(rest.len() >= 4, "Missing subdivision count");
-            let n = usize::try_from(u32::from_le_bytes(rest[..4].try_into()?))?;
-            ensure!(
-                n > 0 && n == expected && n <= rest.len() - 4,
-                "Subdivision count mismatch"
-            );
-            let level = &rest[4..4 + n];
-            expected = level.iter().map(|b| b.count_ones() as usize).sum();
-            guide.0.push(level.to_vec());
-            rest = &rest[n + 4..];
-        }
-        ensure!(
-            rest.is_empty() && expected > 0,
-            "Malformed subdivision guide"
-        );
+        let guide = Self(DecodeReport::subdivisions(
+            &bytes,
+            occupancy,
+            grid.xyz.len(),
+        )?);
         Ok((guide, format!("{:x}", Sha256::digest(&bytes))))
     }
 
@@ -75,7 +51,11 @@ impl Guide {
             logits.size2()?.1 == 8 && logits.f_isfinite()?.f_all()?.f_int64_value(&[])? == 1,
             "Invalid subdivision scores"
         );
-        let mask = logits.f_gt(0)?.f_to_kind(Kind::Uint8)?.f_contiguous()?;
+        let mask = logits
+            .f_gt(0)?
+            .f_to_kind(Kind::Uint8)?
+            .f_contiguous()?
+            .f_to_device(Device::Cpu)?;
         let mut bits = vec![0_u8; mask.numel()];
         mask.f_copy_data_u8(&mut bits, mask.numel())?;
         let mut flags = Vec::with_capacity(bits.len() / 8);

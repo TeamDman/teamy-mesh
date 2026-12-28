@@ -20,7 +20,7 @@ An example with an inspection worker running follows.
   "version": 1,
   "provider": "teamy-mesh",
   "capabilities": [
-    {"capability":"generate-mesh","ready":false,"model":"trellis-2-turbo","reason":"Start a reference or native-cpu worker explicitly with worker start"},
+    {"capability":"generate-mesh","ready":false,"model":"trellis-2-turbo","reason":"Start a reference, native-cpu or native-cuda worker explicitly with worker start"},
     {"capability":"inspect-mesh","ready":true,"model":"native-glb","reason":null}
   ]
 }
@@ -41,7 +41,7 @@ $id = $accepted.id
 & $mesh --output-format json job list
 ```
 
-Choose one input. The operation-specific forms `--image` and `--glb` also select the task. A generic `--file` defaults to generation. Use `--capability inspect-mesh --model native-glb --file .\model.glb` to audit a local textured GLB. Generation accepts `trellis-2-turbo` or `trellis-2-stock`. Omit `--exporter` to use the selected worker's default. Pass `--output` as a parent folder. Mesh writes a unique child per job and retains its own verified copy.
+Choose one input. The operation-specific forms `--image` and `--glb` also select the task. A generic `--file` defaults to generation. Use `--capability inspect-mesh --model native-glb --file .\model.glb` to audit a local textured GLB. Generation accepts `trellis-2-turbo` or `trellis-2-stock`. The opt-in `native-cuda` worker supports Turbo only. Use `Backend::NativeCuda` with `Exporter::Rust` in the SDK. Its checkpoints cannot be resumed on `native-cpu`. Omit `--exporter` to use the selected worker's default. Pass `--output` as a parent folder. Mesh writes a unique child per job and retains its own verified copy.
 
 The following excerpt illustrates a queued job. IDs are opaque. Accept additional fields and unknown optional quantities.
 
@@ -60,19 +60,20 @@ The following excerpt illustrates a queued job. IDs are opaque. Accept additiona
     "items_done": 0, "items_total": 1,
     "bytes_per_second": null, "items_per_second": null, "eta_seconds": null
   },
-  "stage_progress": null, "last_checkpoint": null, "volume": null, "result": null, "error": null
+  "stage_progress": null, "last_checkpoint": null, "gpu_stages": [], "volume": null, "result": null, "error": null
 }
 ```
 
 - Submission acknowledges queue admission. Poll by returned ID. Avoid replaying an ambiguous submission. Check `job list` first.
 - Live states are `queued`, `running` and `cancelling`. Terminal states are `succeeded`, `partial`, `failed` and `cancelled`.
-- Top-level bytes measure selected input, and items count completed jobs. A full input byte counter can precede inference. `stage_progress` holds a separate current operation such as transformer blocks. Never add these scopes together. Elapsed time and rates continue to update during long CPU calls without advancing counts. Slow rates display time per item while the underlying rate remains items per second. The nested progress ETA uses seconds. The provider ETA uses milliseconds. A missing rate or estimate is unknown.
-- `last_checkpoint` records the latest CPU step that this job durably committed or verified on retry. An example is `{"stage":"shape1024","completed":2,"total":4,"restored":false}`. The field can be null or absent. A transformer block by itself has no recovery guarantee. On retry the worker checks the packet again independently of this status field.
-- Optional `volume` contains `side` (32 or 64), `occupied` and `sha256` for the latest retained CPU grid. It represents intermediate support cells. It has no result handle. Read with `Client::volume` or render a still using `preview --job $id --output cells.png`. Both validate the saved file against its receipt. The headless window snapshot has its own top-level `volume` when displaying the grid, in place of `inspection`.
-- `job cancel --id $id` requests cancellation. Continue polling until terminal. Cancellation cannot revoke an already committed result. A worker exit marks outstanding jobs interrupted. An explicit `job retry --id $id` creates a new revision from the retained input, with a new ID. Native CPU retries reuse [validated completed flow steps](native.md#resuming-an-interrupted-worker-job) within the same chain.
+- Top-level bytes measure selected input, and items count completed jobs. A full input byte counter can precede inference. `stage_progress` holds a separate current operation such as transformer blocks. Never add these scopes together. Elapsed time and rates continue to update during long CPU calls without advancing counts. Slow rates display time per item while the underlying rate remains items per second. The nested progress ETA uses seconds. The provider ETA uses milliseconds. Completed, failed, partial and cancelled jobs have no remaining-time estimates. A missing rate or estimate is unknown.
+- `last_checkpoint` records the latest native step that this job durably committed or verified on retry. An example is `{"stage":"shape1024","completed":2,"total":4,"restored":false}`. The field can be null or absent. A transformer block by itself has no recovery guarantee. On retry the worker checks the packet again independently of this status field.
+- Optional `volume` contains `side` (32 or 64), `occupied` and `sha256` for the latest retained native grid. It represents intermediate support cells. It has no result handle. Read with `Client::volume` or render a still using `preview --job $id --output cells.png`. Both validate the saved file against its receipt. The headless window snapshot has its own top-level `volume` when displaying the grid, in place of `inspection`.
+- `job cancel --id $id` requests cancellation. Continue polling until terminal. Cancellation cannot revoke an already committed result. A worker exit marks outstanding jobs interrupted. An explicit `job retry --id $id` creates a new revision from the retained input, with a new ID. Native retries on the same backend reuse [validated completed flow steps](native.md#resuming-an-interrupted-worker-job) within the same chain.
 - `error` includes `code`, `message` and `retryable`. A `partial` job can retain a verified model when the requested destination fails. Inspect both error and result before retrying.
 - `job result --id $id` returns the result directly when available. It includes the identity fields, local `path`, `handle`, `sha256`, `media_type`, `inspection` and `review`. Show topology warnings even on successful generation. Measured `worker_ms`, `stage_seconds`, `warm` and `reused_decode` distinguish generation and export work. Unknown values may be null.
-- `job result` also returns `gpu_stages` on the isolated reference. Each measured stage has `stage`, `reserved_before_bytes`, `peak_reserved_bytes`, `incremental_reserved_bytes`, `allocated_before_bytes` and `peak_allocated_bytes`. Empty or absent means unobserved. Export substages can overlap enclosing stages. Never sum their peaks.
+- `job progress` and `job status` include `gpu_stages` for completed native CUDA passes, even if a later stage is cancelled or fails. Reference measurements arrive with its final result. SDK callers can use `JobSnapshot::measured_gpu_stages` to handle old records that stored these values only in the result. Stages can share the same allocation. Use the highest reserve to report a job peak.
+- `job result` also returns `gpu_stages` on the isolated reference and on native CUDA passes. A fresh native CUDA job runs `Structure`, `Shape512`, `DecodeCascade`, `Shape1024`, `DecodeSurface`, `Texture` and `DecodeTexture` sequentially. Completed flow checkpoints can skip stages and a cached export skips all seven. Each measured stage has `stage`, `reserved_before_bytes`, `peak_reserved_bytes`, `incremental_reserved_bytes`, `allocated_before_bytes` and `peak_allocated_bytes`. Empty or absent means unobserved. Export substages can overlap enclosing stages. Never sum their peaks.
 - `model admission --variant turbo --exporter hybrid` returns a cold GPU estimate with `eligible`, `reason`, `free_mib`, `required_free_mib`, `pending_mib`, `torch_peak_reserved_mib`, `resident_credit_mib`, `setup_allowance_mib`, `non_torch_allowance_mib` and `safety_mib`. An eligible snapshot does not hold a reservation. Submit only to an explicitly chosen worker.
 - A coordinator can set the current profile’s additional pending GPU aggregate with `model reserve --mib 512 --seconds 60` or `Client::reserve_gpu`. This advisory value expires automatically. Replace it with the remaining pending amount as allocations land and clear it with `--mib 0` when done. The exclusive launch lock is independent.
 - `job export --id $id --part model --output .\copy.glb` verifies the retained copy before publishing. Parts `base-color` and `metallic-roughness` write PNGs. Exports refuse to overwrite existing files.

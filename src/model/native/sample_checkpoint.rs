@@ -23,6 +23,9 @@ pub struct SampleCheckpoint {
     pub variant: Variant,
     pub seed: u32,
     pub precision: Precision,
+    /// A CUDA checkpoint must never be resumed on the CPU, or vice versa.
+    #[facet(default)]
+    pub cuda: bool,
     pub conditioning_sha256: String,
     pub occupancy_sha256: Option<String>,
     pub shape_sha256: Option<String>,
@@ -122,6 +125,7 @@ mod tests {
             let folder = tmp.path();
             let original = SampleCheckpoint {
                 format: 1,
+                cuda: false,
                 stage: Stage::Shape512,
                 variant: Variant::Turbo,
                 seed: 42,
@@ -147,6 +151,11 @@ mod tests {
             let mut changed = original.clone();
             changed.seed += 1;
             let _ = changed.read(&metadata, &scope).expect_err("seed mismatch");
+            changed = original.clone();
+            changed.cuda = true;
+            let _ = changed
+                .read(&metadata, &scope)
+                .expect_err("device mismatch");
             changed = original.clone();
             changed.precision = Precision::Bf16;
             let _ = changed

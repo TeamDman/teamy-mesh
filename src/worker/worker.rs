@@ -270,10 +270,10 @@ fn monitor_job(
             Err(RecvTimeoutError::Timeout) => {}
         }
         if current.capability == Task::GenerateMesh
-            && current.backend == Some(Backend::NativeCpu)
+            && current.backend.is_some_and(Backend::native)
             && let Err(issue) = game_check()
         {
-            tracing::warn!(%issue, "Releasing native CPU generation");
+            tracing::warn!(%issue, "Releasing native generation");
             monitor_scope.request_cancel("Native generation guard changed during inference");
             return Ok(());
         }
@@ -294,6 +294,7 @@ fn monitor_job(
             }
             current.update(p.job);
             current.stage_progress = p.step;
+            current.gpu_stages = p.gpu_stages;
             current.last_checkpoint = p.last_checkpoint;
             current.volume = p.volume;
             client.save(&current)?;
@@ -352,7 +353,7 @@ fn process(
     });
     if (cancelled || marker.try_exists()? || parent.is_cancelled() || stop.try_exists()?)
         && job.capability == Task::GenerateMesh
-        && job.backend == Some(Backend::NativeCpu)
+        && job.backend.is_some_and(Backend::native)
         && let Some(engine) = runtime.as_deref_mut()
     {
         engine.shutdown()?;
@@ -361,10 +362,12 @@ fn process(
     let latest = reporter.snapshot(done)?;
     job.update(latest.job);
     job.stage_progress = latest.step;
+    job.gpu_stages = latest.gpu_stages;
     job.last_checkpoint = latest.last_checkpoint;
     job.volume = latest.volume;
     match result {
         Ok((value, issue)) => {
+            job.gpu_stages.clone_from(&value.gpu_stages);
             job.result = Some(value);
             if issue.is_some() {
                 job.transition(JobState::Partial, "local result retained", issue);

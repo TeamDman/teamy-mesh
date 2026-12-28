@@ -63,7 +63,7 @@ impl Client {
                 !self.worker_status()?.running,
                 "A Mesh worker already owns this profile"
             );
-            let idle = backend == Backend::NativeCpu;
+            let idle = backend.native();
             let mut command = if idle {
                 native_command(exe)?
             } else {

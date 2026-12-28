@@ -20,6 +20,7 @@ use crate::preview::Camera;
 use crate::preview::Shading;
 use crate::studio::Action;
 use crate::studio::Page;
+use crate::studio::Snapshot;
 use eframe::egui::Align;
 use eframe::egui::Align2;
 use eframe::egui::Color32;
@@ -180,7 +181,9 @@ fn welcome_mark(ui: &Ui, r: Rect) {
         );
     }
 }
-fn welcome(ui: &mut Ui, r: Rect, images: &Images, ready: bool, commands: &mut Vec<Command>) {
+fn welcome(ui: &mut Ui, r: Rect, images: &Images, state: &Snapshot, commands: &mut Vec<Command>) {
+    let ready = state.generation_ready();
+    let settings_ok = state.settings_issue().is_none();
     let c = r.center();
     let offset = if let Some(texture) = &images.input {
         let picture = Rect::from_min_max(r.min + Vec2::new(14., 12.), r.max - Vec2::new(14., 102.));
@@ -195,7 +198,9 @@ fn welcome(ui: &mut Ui, r: Rect, images: &Images, ready: bool, commands: &mut Ve
         0.
     };
     let (title, help) = if images.input.is_some() {
-        let help = if ready {
+        let help = if !settings_ok {
+            "Check the generation settings."
+        } else if ready {
             "Adjust the settings or generate a mesh."
         } else {
             "Choose a generation worker in Setup."
@@ -237,7 +242,7 @@ fn welcome(ui: &mut Ui, r: Rect, images: &Images, ready: bool, commands: &mut Ve
             "Choose PNG"
         },
         114.,
-        true,
+        images.input.is_none() || settings_ok,
     )
     .clicked()
     {
@@ -409,13 +414,7 @@ pub(super) fn draw(
                 .on_hover_text(&error.message);
         }
     } else {
-        welcome(
-            ui,
-            rect.shrink(8.),
-            images,
-            frame.window.state.generation_ready(),
-            commands,
-        );
+        welcome(ui, rect.shrink(8.), images, &frame.window.state, commands);
     }
     if images.model.is_some() {
         readout(ui, rect, frame, camera);

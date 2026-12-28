@@ -2,7 +2,7 @@ use arbitrary::Arbitrary;
 use facet::Facet;
 
 /// Reference-compatible FP16 parameter rounding or original full precision.
-/// Both run CPU operations and return activation tensors in float32.
+/// Both return float32 activation tensors. Only f16 storage is enabled for CUDA.
 #[derive(Clone, Copy, Default, Debug, PartialEq, Eq, Arbitrary, Facet)]
 #[repr(u8)]
 #[facet(rename_all = "kebab-case")]

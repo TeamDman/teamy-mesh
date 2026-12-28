@@ -17,7 +17,7 @@ use teamy_cancellation::CancellationScope;
 pub(super) enum Engine {
     Reference(Box<Runtime>),
     #[cfg(feature = "native-encoder")]
-    Cpu(Box<NativeRuntime>),
+    Native(Box<NativeRuntime>),
 }
 
 impl Engine {
@@ -32,13 +32,13 @@ impl Engine {
                 client, cancel,
             )?)))),
             #[cfg(feature = "native-encoder")]
-            Backend::NativeCpu => Ok(Some(Self::Cpu(Box::new(NativeRuntime::discover(
-                client, cancel,
-            )?)))),
+            Backend::NativeCpu | Backend::NativeCuda => Ok(Some(Self::Native(Box::new(
+                NativeRuntime::discover(client, backend, cancel)?,
+            )))),
             #[cfg(not(feature = "native-encoder"))]
-            Backend::NativeCpu => {
+            Backend::NativeCpu | Backend::NativeCuda => {
                 eyre::bail!(
-                    "Start native-cpu with the optional teamy-mesh-native executable and scripts/Use-MeshTorch.ps1"
+                    "Start native-cpu or native-cuda with the optional teamy-mesh-native executable and scripts/Use-MeshTorch.ps1"
                 );
             }
         }
@@ -47,14 +47,14 @@ impl Engine {
         match self {
             Self::Reference(runtime) => runtime.loaded(),
             #[cfg(feature = "native-encoder")]
-            Self::Cpu(runtime) => runtime.loaded(),
+            Self::Native(runtime) => runtime.loaded(),
         }
     }
     pub(super) fn unconfirmed(&self) -> Option<&str> {
         match self {
             Self::Reference(runtime) => runtime.unconfirmed(),
             #[cfg(feature = "native-encoder")]
-            Self::Cpu(_) => None,
+            Self::Native(_) => None,
         }
     }
     pub(super) fn idle(
@@ -66,7 +66,7 @@ impl Engine {
         match self {
             Self::Reference(runtime) => runtime.idle(elapsed, seconds, cancel),
             #[cfg(feature = "native-encoder")]
-            Self::Cpu(runtime) => {
+            Self::Native(runtime) => {
                 if runtime.loaded().is_some()
                     && (game_check().is_err()
                         || (seconds > 0 && elapsed >= Duration::from_secs(seconds)))
@@ -94,14 +94,14 @@ impl Engine {
         match self {
             Self::Reference(runtime) => runtime.generate(spec, &source, reporter, cancel),
             #[cfg(feature = "native-encoder")]
-            Self::Cpu(runtime) => runtime.generate(spec, source, reporter, cancel),
+            Self::Native(runtime) => runtime.generate(spec, source, reporter, cancel),
         }
     }
     pub(super) fn shutdown(&mut self) -> Result<()> {
         match self {
             Self::Reference(runtime) => runtime.shutdown(),
             #[cfg(feature = "native-encoder")]
-            Self::Cpu(runtime) => {
+            Self::Native(runtime) => {
                 runtime.release();
                 Ok(())
             }

@@ -1,4 +1,5 @@
 use super::super::Weights;
+use super::super::cuda_pass::CudaPass;
 use super::super::projection::Projection;
 use super::grid::Grid;
 use super::guide::Guide;
@@ -6,13 +7,13 @@ use super::neighbors::Neighbors;
 use super::state::State;
 use eyre::Result;
 use eyre::ensure;
-use tch::Device;
 use tch::Tensor;
 use teamy_cancellation::CancellationScope;
 
 pub(super) struct Layers<'a> {
     pub(super) weights: &'a Weights,
     pub(super) cancel: &'a CancellationScope,
+    pub(super) pass: Option<&'a CudaPass>,
 }
 
 impl Layers<'_> {
@@ -21,6 +22,7 @@ impl Layers<'_> {
             features,
             self.weights.get(&format!("{key}.weight"))?,
             self.weights.get(&format!("{key}.bias"))?,
+            self.pass,
             self.cancel,
         )
     }
@@ -51,7 +53,7 @@ impl Layers<'_> {
             .f_to_kind(kind)?;
         let mut offset = 0;
         while offset < rows {
-            self.cancel.bail_if_cancelled()?;
+            CudaPass::tile(self.pass, offset / 1024, self.cancel)?;
             let count = (rows - offset).min(1024);
             let mut slice = output.f_narrow(0, offset, count)?;
             let norm = slice.f_layer_norm([width], Some(&gain), Some(&shift), 1e-6, false)?;
@@ -78,7 +80,7 @@ impl Layers<'_> {
             in_width >= 8 && in_width % 8 == 0,
             "Expected eight subcell chunks"
         );
-        let index = Tensor::f_from_slice(picks)?;
+        let index = Tensor::f_from_slice(picks)?.f_to_device(group.features.device())?;
         let skip = group
             .features
             .f_reshape([-1, in_width / 8])?
@@ -91,6 +93,7 @@ impl Layers<'_> {
             self.weights.get(&format!("{key}.conv1.weight"))?,
             self.weights.get(&format!("{key}.conv1.bias"))?,
             Some(picks),
+            self.pass,
             self.cancel,
         )?;
         drop(norm);
@@ -101,7 +104,7 @@ impl Layers<'_> {
         // Normalize complete rows in place. A second full child grid would
         // duplicate almost a GiB for a multi-million-cell 1024 surface.
         while start < rows {
-            self.cancel.bail_if_cancelled()?;
+            CudaPass::tile(self.pass, start / 4096, self.cancel)?;
             let n = (rows - start).min(4096);
             let mut tile = selected.f_narrow(0, start, n)?;
             let mut norm = tile.f_layer_norm::<&Tensor>([width], None, None, 1e-6, false)?;
@@ -158,12 +161,13 @@ impl Layers<'_> {
             "Invalid output projection"
         );
         let projection = Projection::new(self.weights, "output_layer", true, kind)?;
-        let result = Tensor::f_zeros([rows, channels], (kind, Device::Cpu))?;
+        let result = Tensor::f_zeros([rows, channels], (kind, hidden.device()))?;
         Neighbors::stream(
             grid,
             &hidden,
             self.weights.get(&format!("{key}.conv2.weight"))?,
             self.weights.get(&format!("{key}.conv2.bias"))?,
+            self.pass,
             self.cancel,
             |offset, tile| {
                 let n = tile.size2()?.0;

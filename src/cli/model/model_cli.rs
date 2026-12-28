@@ -30,6 +30,7 @@ impl ModelArgs {
         match self.command {
             ModelCommand::Admission(args) => args.invoke(cancel),
             ModelCommand::Assemble(args) => args.invoke(cancel),
+            ModelCommand::Compare(args) => args.invoke(cancel),
             ModelCommand::Decode(args) => args.invoke(cancel),
             ModelCommand::Encode(args) => args.invoke(cancel),
             ModelCommand::Reserve(args) => args.invoke(cancel),

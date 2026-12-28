@@ -44,6 +44,11 @@ impl SpatialRotation {
         })
     }
 
+    pub(super) fn move_to_cuda(&mut self) -> Result<()> {
+        self.cos = self.cos.f_to_device(Device::Cuda(0))?;
+        self.sin = self.sin.f_to_device(Device::Cuda(0))?;
+        Ok(())
+    }
     pub(super) fn rotate(&self, x: &Tensor) -> Result<Tensor> {
         let (batch, tokens, heads, width) = x.size4()?;
         ensure!(

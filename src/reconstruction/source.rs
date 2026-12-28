@@ -16,29 +16,6 @@ pub(super) struct Source {
     pub(super) material: Material,
 }
 
-fn valid_digest(value: &str) -> bool {
-    value.len() == 64 && value.bytes().all(|byte| byte.is_ascii_hexdigit())
-}
-
-fn receipt(dir: &Path, target: DecodeTarget, cancel: &CancellationScope) -> Result<DecodeReport> {
-    let bytes = file_io::read_limited(&dir.join("decode.json"), 1024 * 1024, cancel)?;
-    let report: DecodeReport = facet_json::from_slice(&bytes)?;
-    ensure!(
-        report.target == target,
-        "Expected a {target:?} decoder receipt"
-    );
-    ensure!(
-        (1..=DecodeReport::MAX_OUTPUT_CELLS).contains(&report.output_cells),
-        "Invalid decoder cell count"
-    );
-    ensure!(
-        valid_digest(&report.occupancy_sha256)
-            && report.guide_sha256.as_deref().is_some_and(valid_digest),
-        "Missing sparse grid or guide digest"
-    );
-    Ok(report)
-}
-
 fn array<const N: usize, T: Copy + Default>(
     dir: &Path,
     report: &DecodeReport,
@@ -48,11 +25,7 @@ fn array<const N: usize, T: Copy + Default>(
     cancel: &CancellationScope,
 ) -> Result<Vec<[T; N]>> {
     let size = count * N * 4;
-    let bytes = file_io::read_limited(&dir.join(name), size, cancel)?;
-    ensure!(
-        bytes.len() == size && report.files.get(name) == Some(&file_io::digest(&bytes, cancel)?),
-        "{name} does not match its decoder receipt"
-    );
+    let bytes = report.checked_file(dir, name, size, cancel)?;
     let mut result = Vec::new();
     result.try_reserve_exact(count)?;
     for (i, chunk) in bytes.chunks_exact(N * 4).enumerate() {
@@ -84,8 +57,8 @@ impl Source {
         appearance: &Path,
         cancel: &CancellationScope,
     ) -> Result<Self> {
-        let geometry = receipt(surface, DecodeTarget::Surface, cancel)?;
-        let texture = receipt(appearance, DecodeTarget::Texture, cancel)?;
+        let geometry = DecodeReport::receipt(surface, DecodeTarget::Surface, cancel)?;
+        let texture = DecodeReport::receipt(appearance, DecodeTarget::Texture, cancel)?;
         let count = geometry.output_cells;
         let guide =
             file_io::read_limited(&surface.join("subdivisions.bin"), 8 * 1024 * 1024, cancel)?;

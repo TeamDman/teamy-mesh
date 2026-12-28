@@ -14,7 +14,7 @@ Use `./mesh.ps1` for an empty session. This launcher forwards any arguments to t
 
 Drag to orbit, right-drag to pan, scroll to zoom, and double-click to fit. Use the view menu to inspect lighting, base color, normals and wireframe. Topology shows welded components and review flags. Textures exposes the two embedded maps. Smaller windows place the generation controls on the Input page. The Jobs page retains earlier revisions. Tabs have independent navigation histories and cameras.
 
-While the native CPU worker samples a shape, open **Volume** to orbit its actual 32³ or 64³ occupied cells. **Progress** returns to the live counters. The final GLB and maps arrive separately when the worker completes. You can also open a standalone grid with `gui --volume .\occupancy-64.u8` or drop its `.u8` file on the studio.
+While a native worker samples a shape, open **Volume** to orbit its actual 32³ or 64³ occupied cells. **Progress** returns to the live counters. The final GLB and maps arrive separately when the worker completes. You can also open a standalone grid with `gui --volume .\occupancy-64.u8` or drop its `.u8` file on the studio.
 
 ## Build locally
 
@@ -28,14 +28,14 @@ $mesh = .\scripts\Get-MeshDebugBinary.ps1 -CargoOnly
 
 If Cargo uses a custom target, run `& $mesh gui --demo` in the same shell. `Get-MeshDebugBinary.ps1` reads Cargo’s resolved target directory without compiling anything. The helper and launcher honor the same private hint unless you specify `-CargoOnly` on the helper. The build checks use `-CargoOnly` to verify the binary just built. Build both binaries in the same target and profile.
 
-The optional CPU worker uses the existing LibTorch 2.11.0 distribution. Run these commands in a dedicated shell. Set `LIBTORCH` to its root if it is outside the known local cache. The environment script checks the ABI, hides CUDA devices and sets numerical libraries to one thread.
+The optional Rust worker uses the existing LibTorch 2.11.0 distribution. Run these commands in a dedicated shell. Set `LIBTORCH` to its root if it is outside the known local cache. The environment script checks the ABI, hides CUDA devices and sets numerical libraries to one thread.
 
 ```powershell
 . .\scripts\Use-MeshTorch.ps1
 cargo build --locked --offline --no-default-features --features native-encoder --bin teamy-mesh-native
 ```
 
-The studio locates this sibling executable when starting the CPU worker. Its Rust inference path uses LibTorch operators. Allow several hours and at least 21 GiB of free host RAM for the first generation. The single-thread caddy test took about six hours. The isolated Turbo Hybrid GPU worker took 180.6 seconds cold and a median 26.1 seconds warm. The [measured results](docs/qualification.md#measured-native-generation) show differences in texture and label detail. See the [native pipeline](docs/native.md) for numerical tests and intermediate formats.
+The studio locates this sibling executable when starting either native worker. Its Rust inference path uses LibTorch operators. Allow several hours and at least 21 GiB of free host RAM for the first generation. The single-thread caddy test took about six hours. The isolated Turbo Hybrid GPU worker took 180.6 seconds cold and a median 26.1 seconds warm. The [measured results](docs/qualification.md#measured-native-generation) show differences in texture and label detail. See the [native pipeline](docs/native.md) for numerical tests and intermediate formats.
 
 ## Select a worker
 
@@ -51,9 +51,11 @@ $mesh = .\scripts\Get-MeshDebugBinary.ps1
 
 The development cache is discovered in `teamy-docs\.scratch\trellis`. To select another authorized local cache, set `TEAMY_MESH_CACHE` to its parent of `weights` and `licensed-dino`, or run `config set --weights <folder> --dino <file>` before starting the worker. Choose a running rootless machine with `config set --machine <name>` if needed. Use `worker start --backend reference` for the isolated Python GPU path or `worker start --backend inspect` for inspection only. Mesh never starts a Podman machine or downloads weights.
 
-Before selecting the GPU reference, run `& $mesh --output-format json model admission --variant turbo --exporter hybrid`. This samples the GPU and checks the shared reservation without starting Podman or loading weights. The [memory calculation](docs/native.md#gpu-admission) accounts for live allocations, including Transcriber. Selecting the CPU backend is explicit.
+For experimental native acceleration on the RTX 4090, select **Start CUDA worker** or `worker start --backend native-cuda`. This uses the [Rust CUDA path](docs/native.md#native-cuda-sampling) for four Turbo sampling stages and three sparse decoder passes. Image encoding, dense structure decoding and GLB export stay on the CPU. Each device pass releases its context before the next one starts. Build the optional worker above with the cached LibTorch 2.11.0+cu128 distribution and an existing `CUDA_PATH` pointing to the local toolkit headers to enable the allocator limit. The CPU worker can build without those headers.
 
-Models are loaded on demand. Idle release drops the resident weights and CPU decode cache. A different variant releases the previous model before loading another. Run `worker stop` to stop your selected worker. Use a separate `TEAMY_MESH_HOME` for isolated tests. That directory contains local configuration, job records, selected input copies, CPU retry checkpoints, logs and retained results. Keep it private.
+Before selecting either GPU option, run `& $mesh --output-format json model admission --variant turbo --exporter hybrid`. This samples the GPU and checks the shared reservation without starting Podman or loading weights. The [memory calculation](docs/native.md#gpu-admission) accounts for live allocations, including Transcriber. Selecting the CPU backend is explicit.
+
+Models are loaded on demand. Idle release drops the resident weights and CPU decode cache. A different variant releases the previous model before loading another. Run `worker stop` to stop your selected worker. Use a separate `TEAMY_MESH_HOME` for isolated tests. That directory contains local configuration, job records, selected input copies, native retry checkpoints, logs and retained results. Keep it private.
 
 ## Generate and export
 
@@ -77,7 +79,7 @@ After completion, `job result --id $job.id` reports the output path, measured st
 | Shape cascade | 512 to 1024, fixed for the qualified graph |
 | Remesh grid | 64, 128, 256 or 512 |
 | Texture edge | 512, 1024, 2048 or 4096 |
-| Exporter | `rust` on CPU. `hybrid`, `native` or `voyager` in the Python reference |
+| Exporter | `rust` for both native workers. `hybrid`, `native` or `voyager` in the Python reference |
 | Rust triangle target | 4 through the smaller of 400,000 or (texture edge ÷ 2)² |
 
 Iterate defaults to 20,000 triangles, a 128 grid and 1024 px maps. CPU Preview requests 8,000 triangles, a 64 grid and 512 px maps. Changing only export settings can reuse the last decoded surface and materials while that CPU model is resident. The Rust exporter reconstructs a surface and bakes its own UV charts. Check the reported triangle count and topology after export.

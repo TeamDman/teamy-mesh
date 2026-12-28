@@ -126,6 +126,15 @@ impl Sampling {
             cfg!(target_endian = "little"),
             "Expected a little-endian CPU host"
         );
+        Self::prepare_on(req, None, cancel)
+    }
+
+    pub(super) fn prepare_on(
+        req: &SampleRequest,
+        pass: Option<&super::cuda_pass::CudaPass>,
+        cancel: &CancellationScope,
+    ) -> Result<Self> {
+        cancel.bail_if_cancelled()?;
         let plan = Schedule::new(req.stage, req.variant, req.seed)?;
         let last = req.until.unwrap_or(plan.steps.len());
         ensure!(
@@ -162,7 +171,8 @@ impl Sampling {
         let manifest: Value =
             facet_json::from_str(include_str!("../../../reference/weights.json"))?;
         let mut checkpoint = SampleCheckpoint {
-            format: 1,
+            format: if pass.is_some() { 2 } else { 1 },
+            cuda: pass.is_some(),
             stage: req.stage,
             variant: req.variant,
             seed: plan.seed,
@@ -188,7 +198,7 @@ impl Sampling {
             checkpoint.completed = after;
             Tensor::f_from_data_size(&bytes, &[1, 32, n], Kind::Float)?
         } else {
-            noise(plan.seed, n)?
+            noise(plan.seed, n, pass)?
         };
         SampleCheckpoint::preflight(&req.output, checkpoint.completed + 1, last)?;
         cancel.bail_if_cancelled()?;

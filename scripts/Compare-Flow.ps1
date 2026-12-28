@@ -32,7 +32,8 @@ $count = 32*$tokens
 $active = if ($dense) {8*$tokens} else {$count}
 $length = [int]($count*4)
 $seed = if ($meta.stage -eq 'texture') {43} else {42}
-if ($meta.format -ne 1 -or $meta.completed -ne $index -or $meta.stage -notin 'structure','shape512','shape1024','texture' -or
+$format=if ($meta.PSObject.Properties.Name -contains 'cuda' -and $meta.cuda) {2} else {1}
+if ($meta.format -ne $format -or $meta.completed -ne $index -or $meta.stage -notin 'structure','shape512','shape1024','texture' -or
     $meta.variant -ne 'turbo' -or $meta.seed -ne $seed -or $meta.precision -ne 'f32' -or
     $meta.tokens -ne $tokens) { throw 'Expected FP32 Turbo step with the qualified fixture and base seed 42' }
 $latent = Get-Item -LiteralPath ([IO.Path]::ChangeExtension($Descriptor,'f32'))
