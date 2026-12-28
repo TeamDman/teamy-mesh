@@ -37,6 +37,10 @@ pub struct ModelSampleArgs {
     /// full-attention also evaluates all query rows in a fused CUDA operation.
     #[facet(args::named)]
     pub evaluation: Option<StructureEvaluation>,
+    /// Test key tiling at the first self-attention call on verified inputs.
+    /// Requires full-attention with complete operator digests. The trajectory is unchanged.
+    #[facet(args::named, default)]
+    pub attention_study: bool,
     /// Native encoder .f32 file. Use 512 for structure and shape512, 1024 otherwise.
     #[facet(args::named)]
     pub conditioning: String,
@@ -95,12 +99,14 @@ impl ModelSampleArgs {
                 &req,
                 self.operators.as_deref().map(Path::new),
                 self.evaluation,
+                self.attention_study,
                 observe,
                 cancel,
             )?));
         }
         eyre::ensure!(self.operators.is_none(), "--operators requires --cuda");
         eyre::ensure!(self.evaluation.is_none(), "--evaluation requires --cuda");
+        eyre::ensure!(!self.attention_study, "--attention-study requires --cuda");
         require_cpu()?;
         let job = Sampling::prepare(&req, cancel)?;
         let observe = |p: &Progress| tracing::info!(phase=%p.phase,elapsed_ms=p.elapsed_ms,progress=%p.label(),"Native CPU");

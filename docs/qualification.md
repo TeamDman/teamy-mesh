@@ -604,3 +604,31 @@ $ops.observations | Where-Object reference_attention_backend |
 For the first guided step the paired full-query native control reproduced the first 11 observed image activations byte for byte, from the condition through the normalized keys. The three inputs to self-attention also matched byte for byte in head-major logical order, including the rotated queries and keys. Linux PyTorch used Flash Attention and Windows LibTorch selected efficient attention. The first observed divergence was the self-attention output. Its digest differed and 243 of 1,024 samples differed. At cross-attention, the key and value digests matched while the query digest already differed. This isolates a difference in the self-attention operation on identical inputs. It does not determine the cause of every later divergence or the entire material error.
 
 An independent repeat queried the installed LibTorch 2.11.0+cu128 binary during the guarded run. Its `flash_available` value was false and `flash_enabled` was true. All 12 checkpoints matched the prior full-query controls byte for byte. All 90 measured rows matched the earlier full-digest run. This availability result describes this particular Windows build.
+
+### Online attention on the verified self-attention inputs
+
+The optional `--attention-study` flag requires a bfloat16 full-query diagnostic with a complete Flash Attention capture. It first verifies exact query, key and value digests. On that image branch, Rust traverses all keys in blocks of 32, 64 or 128 rows in either direction. It rescales the previous numerator and denominator at each maximum update, computes scores and sums in float32 and uses bfloat16 for the value product inputs. The normal attention output continues through the model. No candidate replaces a prediction.
+
+```powershell
+$params = @{
+    TraceRun = 'hash01'
+    Run = 'ops-bf16-trial01'
+    Stages = 'structure'
+    Precision = 'bf16'
+    Evaluation = 'full-attention'
+    Operators = $true
+    AttentionStudy = $true
+}
+.\scripts\Test-TraceFlow.ps1 @params
+.\scripts\Test-TraceFlow.ps1 @params -CheckOnly
+$r = Get-Content ".scratch/trace-flow-$($params.Run)/structure.json" -Raw | ConvertFrom-Json -Depth 52
+$r.Receipt.operators.observations[11].attention_trials | Format-List
+```
+
+| Key rows per block | Equal samples in ascending order | Equal samples in descending order |
+| ---: | ---: | ---: |
+| 32 | 783 | 1,024 |
+| 64 | 780 | 965 |
+| 128 | 782 | 945 |
+
+The original efficient attention output matched 781 samples. Descending blocks of 32 reproduced all 1,024 observations, but none of the six complete activation digests matched across 6,291,456 components. All 12 sampler checkpoints were byte-identical to the run with the study disabled. Peak reserve was 2,938 MiB. No query, key or value arrays were exported.

@@ -221,6 +221,7 @@ pub(crate) fn sample_cuda(
     request: &SampleRequest,
     operators: Option<&Path>,
     evaluation: Option<StructureEvaluation>,
+    attention_study: bool,
     observe: impl FnMut(&Progress),
     cancel: &CancellationScope,
 ) -> Result<SampleReport> {
@@ -230,6 +231,10 @@ pub(crate) fn sample_cuda(
         evaluation.is_none() || (operators.is_some() && request.precision == Precision::Bf16),
         "Use --evaluation only with --operators and --precision bf16"
     );
+    ensure!(
+        !attention_study || evaluation == Some(StructureEvaluation::FullAttention),
+        "--attention-study requires --evaluation full-attention"
+    );
     let probe = if let Some(root) = operators {
         ensure!(
             CudaMailbox::parent()?.is_none(),
@@ -237,7 +242,12 @@ pub(crate) fn sample_cuda(
         );
         // Reject incomplete, altered or unrelated traces before acquiring the
         // device. Recheck the actual bytes used for inference below.
-        Some(OperatorProbe::open(root, &request.conditioning, cancel)?)
+        Some(OperatorProbe::open(
+            root,
+            &request.conditioning,
+            attention_study,
+            cancel,
+        )?)
     } else {
         None
     };

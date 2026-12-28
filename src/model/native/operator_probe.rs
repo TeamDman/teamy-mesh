@@ -27,6 +27,14 @@ pub struct OperatorReport {
 }
 
 #[derive(Debug, Clone, Facet, PartialEq)]
+pub struct AttentionTrial {
+    pub tile: i64,
+    pub reverse: bool,
+    pub activation_equal: bool,
+    pub comparison: TraceMetrics,
+}
+
+#[derive(Debug, Clone, Facet, PartialEq)]
 pub struct OperatorMeasurement {
     pub step: usize,
     pub reference_batch: usize,
@@ -46,11 +54,14 @@ pub struct OperatorMeasurement {
     /// Reference and native SDPA inputs in `[query, key, value]` order.
     #[facet(default, skip_serializing_if = Option::is_none)]
     pub attention_inputs_equal: Option<[bool; 3]>,
+    #[facet(default, skip_serializing_if = Option::is_none)]
+    pub attention_trials: Option<Vec<AttentionTrial>>,
     pub comparison: TraceMetrics,
 }
 
 pub(super) struct OperatorProbe {
     source: Operators,
+    study: bool,
     observations: RefCell<Vec<OperatorMeasurement>>,
     cancel: CancellationScope,
 }
@@ -59,11 +70,25 @@ impl OperatorProbe {
     pub(super) fn open(
         root: &Path,
         conditioning: &Path,
+        study: bool,
         cancel: &CancellationScope,
     ) -> Result<Self> {
         let source = Operators::read(root, conditioning, cancel)?;
+        if study {
+            let attention = source.row(11, "self-heads", 4096 * 1536)?;
+            ensure!(
+                attention.dtype == "bf16"
+                    && attention.activation.is_some()
+                    && attention
+                        .attention
+                        .as_ref()
+                        .is_some_and(|(kind, _)| *kind == "flash"),
+                "Use a complete bfloat16 Flash Attention reference with operand digests"
+            );
+        }
         Ok(Self {
             source,
+            study,
             observations: RefCell::new(Vec::with_capacity(OPERATOR_COUNT)),
             cancel: cancel.clone(),
         })
@@ -221,6 +246,21 @@ impl<'a> Recorder<'a> {
             reference_attention_backend = Some(choice.to_owned());
             attention_inputs_equal = Some(matches);
         }
+        let attention_trials = if name == "self-heads" && probe.study {
+            ensure!(
+                batch == 2 && attention_inputs_equal == Some([true; 3]),
+                "Study requires three identical self-attention inputs"
+            );
+            Some(trials(
+                operands.ok_or_else(|| eyre!("Missing attention inputs"))?,
+                row.activation
+                    .ok_or_else(|| eyre!("Missing attention digest"))?,
+                row.samples,
+                &probe.cancel,
+            )?)
+        } else {
+            None
+        };
         entries.push(OperatorMeasurement {
             step: self.step,
             reference_batch: row.batch,
@@ -232,10 +272,44 @@ impl<'a> Recorder<'a> {
             activation_equal,
             reference_attention_backend,
             attention_inputs_equal,
+            attention_trials,
             comparison,
         });
         Ok(())
     }
+}
+
+/// The verified image branch is slot 1. Never substitute a candidate into
+/// the trajectory. Every comparison uses the same keys, values and queries.
+fn trials(
+    [q, k, v]: [&Tensor; 3],
+    expected: [u8; 32],
+    reference: &[u8],
+    cancel: &CancellationScope,
+) -> Result<Vec<AttentionTrial>> {
+    let q = q.f_select(0, 1)?;
+    let k = k.f_select(0, 1)?;
+    let v = v.f_select(0, 1)?;
+    let mut results = Vec::with_capacity(6);
+    for tile in [32, 64, 128] {
+        for reverse in [false, true] {
+            cancel.bail_if_cancelled()?;
+            let values = super::online_attention::online(&q, &k, &v, tile, reverse, cancel)?;
+            let logical = values
+                .f_transpose(0, 1)?
+                .f_to_device(Device::Cpu)?
+                .f_contiguous()?;
+            let comparison =
+                TraceMetrics::dense("self-heads", reference, &samples(&logical)?, cancel)?;
+            results.push(AttentionTrial {
+                tile,
+                reverse,
+                comparison,
+                activation_equal: tensor_digest(&logical, cancel)? == expected,
+            });
+        }
+    }
+    Ok(results)
 }
 
 #[cfg(test)]

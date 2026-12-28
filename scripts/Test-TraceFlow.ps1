@@ -8,6 +8,7 @@ param(
     [Parameter(Mandatory)][ValidateSet('f32','bf16')][string]$Precision,
     [ValidateSet('structure','shape512','shape1024','texture')][string[]]$Stages=@('structure','shape512'),
     [switch]$Operators,
+    [switch]$AttentionStudy,
     [ValidateSet('standard','cuda-clock','paired','full-attention')][string]$Evaluation='standard',
     [switch]$Resume,
     [switch]$CheckOnly
@@ -25,6 +26,7 @@ $experimental=$Evaluation -ne 'standard'
 if ($experimental -and (!$Operators -or $Precision -ne 'bf16' -or $Stages.Count -ne 1)) {
     throw 'An evaluation control requires -Operators -Stages structure -Precision bf16'
 }
+if ($AttentionStudy -and $Evaluation -ne 'full-attention') {throw 'Use -Evaluation full-attention for the attention study'}
 $null=& (Join-Path $PSScriptRoot 'Test-CaddyTrace.ps1') -CheckOnly -Run $TraceRun -Executable $mesh -Operators:$Operators
 $reference=(Resolve-Path -LiteralPath (Join-Path $scratch "caddy-trace-$TraceRun/capture")).Path
 $trace=Get-Content -LiteralPath "$reference/trace.json" -Raw|ConvertFrom-Json -Depth 64
@@ -71,6 +73,7 @@ foreach($selected in $Stages) {
     $options=@('--stage',$stage,'--variant','turbo','--precision',$Precision,'--seed','42','--conditioning',"$reference/conditioning-$side.f32",'--output',$out,'--cuda')
     if ($Operators -and $stage -eq 'structure') {$options+=@('--operators',$reference)}
     if ($experimental) { $options+=@('--evaluation',$Evaluation) }
+    if ($AttentionStudy) { $options+='--attention-study' }
     $maskHash=$null
     $shapeHash=$null
     if ($stage -ne 'structure') {
@@ -147,6 +150,21 @@ foreach($selected in $Stages) {
         if ($ops.observations[0].comparison.name -ne 'condition' -or
             $ops.observations[56].comparison.name -ne 'velocity' -or
             $ops.observations[-1].comparison.name -ne 'velocity') { throw 'Incorrect observation order' }
+        $measurement=$ops.observations[11]
+        if ($AttentionStudy) {
+            if ($measurement.comparison.name -ne 'self-heads' -or $measurement.reference_attention_backend -ne 'flash' -or
+                $measurement.attention_trials.Count -ne 6 -or $measurement.attention_inputs_equal -contains $false) {
+                throw 'The study requires exact attention operands and six trials'
+            }
+            for ($trial=0;$trial -lt 6;$trial++) {
+                $entry=$measurement.attention_trials[$trial]
+                if ($entry.tile -ne (32 -shl [int][math]::Floor($trial/2)) -or $entry.reverse -ne [bool]($trial%2) -or
+                    $entry.comparison.values -ne 1024 -or $entry.comparison.equal_values -gt 1024 -or
+                    ![double]::IsFinite($entry.comparison.rmse) -or $entry.activation_equal -isnot [bool]) {
+                    throw "Unexpected attention trial $trial"
+                }
+            }
+        } elseif ($measurement.PSObject.Properties['attention_trials']) {throw 'Use -AttentionStudy to verify these results'}
         Write-Host 'Verified 90 synthetic structure observations. Exclude this run from benchmarks.'
     }
     $device=$report.gpu_stage
