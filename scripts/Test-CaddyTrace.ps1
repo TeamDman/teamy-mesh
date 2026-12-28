@@ -63,8 +63,8 @@ if ($Operators -and $report.parts.Count -ne 9) {throw 'Missing structure observa
 if ($report.parts.Count -eq 9) {
     $expected+='structure-operators'
     $matrix=$report.parts[8]
-    if (($matrix.shape -join 'x') -ne '90x1031' -or $matrix.dtype -cne 'torch.float32' -or
-        $matrix.size -ne 90*1031*4) { throw 'Unexpected structure observation layout' }
+    if (($matrix.shape -join 'x') -notin '90x1031','90x1160' -or $matrix.dtype -cne 'torch.float32' -or
+        $matrix.size -ne 90*$matrix.shape[1]*4) { throw 'Unexpected structure observation layout' }
 }
 if ($report.parts.Count -ne $expected.Count) {throw 'Incorrect number of synthetic frames'}
 for($i=0;$i -lt $expected.Count;$i++){

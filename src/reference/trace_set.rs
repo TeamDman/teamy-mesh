@@ -81,7 +81,14 @@ impl TraceSet {
         if n == 8 {
             ensure!(
                 part.dtype == "torch.float32"
-                    && part.shape == [operator_matrix::COUNT, operator_matrix::COLUMNS],
+                    && matches!(
+                        part.shape.as_slice(),
+                        [
+                            operator_matrix::COUNT,
+                            operator_matrix::COLUMNS | operator_matrix::EXTENDED
+                        ]
+                    )
+                    && part.size == part.shape[0] * part.shape[1] * 4,
                 "Unexpected synthetic operator matrix"
             );
             operator_matrix::validate(&bytes, cancel)?;

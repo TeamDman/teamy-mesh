@@ -28,7 +28,7 @@ impl NativeStage {
     pub const fn peak_mib(self) -> u32 {
         match self {
             Self::Dino => 1618,
-            Self::Structure => 2890,
+            Self::Structure => 2956,
             Self::DecodeStructure => 580,
             Self::Shape512 => 2906,
             Self::DecodeCascade => 1578,

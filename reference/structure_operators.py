@@ -35,6 +35,32 @@ def structure_operators(enabled, emit):
         if step > 12:
             raise ValueError("Unexpected structure step")
         handles = []
+        original_sdpa = torch.nn.functional.scaled_dot_product_attention
+        attention = {}
+
+        def digest(tensor):
+            raw = tensor.contiguous().view(torch.uint8).numpy()
+            return list(hashlib.sha256(memoryview(raw)).digest())
+
+        def observe_attention(q, k, v, *other, **options):
+            # The call is inside Comfy's local backend-selection context. Only
+            # the first two attention modules of the first block are observed.
+            index = len(rows)
+            if index in (11, 19):
+                if index in attention:
+                    raise ValueError("Multiple attention calls at one observation")
+                if (q.ndim != 4 or k.ndim != 4 or k.shape != v.shape
+                        or q.shape[0] != batch or k.shape[0] != batch
+                        or q.dtype != k.dtype or k.dtype != v.dtype):
+                    raise ValueError("Unexpected attention inputs")
+                selected = torch._fused_sdp_choice(q, k, v, *other, **options)
+                if selected not in (0, 1, 2, 3):
+                    raise ValueError("Unexpected attention backend")
+                extra = [1 + selected]
+                for operand in (q, k, v):
+                    extra.extend(digest(operand.detach()[slot].cpu()))
+                attention[index] = extra
+            return original_sdpa(q, k, v, *other, **options)
 
         def record(label, value):
             if value.shape[0] != batch or value.dtype not in kinds or len(rows) >= 90:
@@ -47,9 +73,12 @@ def structure_operators(enabled, emit):
                 raise ValueError("Unexpected structure activation size")
             indices = torch.arange(1024, dtype=torch.int64, device="cpu") * (count - 1) // 1023
             tag = int.from_bytes(hashlib.sha256(label.encode("ascii")).digest()[:2], "little")
-            header = torch.tensor([1, len(rows), tag, count, kinds[value.dtype], batch, slot],
+            header = torch.tensor([2, len(rows), tag, count, kinds[value.dtype], batch, slot],
                                   dtype=torch.float32, device="cpu")
-            rows.append(torch.cat((header, flat.index_select(0, indices).float())))
+            # A zero attention tag means this path did not call PyTorch SDPA.
+            metadata = digest(flat) + attention.pop(len(rows), [0] * 97)
+            rows.append(torch.cat((header, flat.index_select(0, indices).float(),
+                                   torch.tensor(metadata, dtype=torch.float32, device="cpu"))))
 
         def hook(layer, label, before=False):
             if before:
@@ -65,6 +94,7 @@ def structure_operators(enabled, emit):
             hook(module.t_embedder.mlp[0], "frequency", True)
             hook(module.out_layer, "velocity")
             if step == 1:
+                torch.nn.functional.scaled_dot_product_attention = observe_attention
                 record("condition", cond)
                 hook(module.input_layer, "input")
                 hook(module.t_embedder, "clock")
@@ -91,6 +121,8 @@ def structure_operators(enabled, emit):
                 hook(module.out_layer, "final-norm", True)
             return previous(module, x, t, cond, *args, **kwargs)
         finally:
+            if step == 1:
+                torch.nn.functional.scaled_dot_product_attention = original_sdpa
             for handle in handles:
                 handle.remove()
 

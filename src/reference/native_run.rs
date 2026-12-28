@@ -39,7 +39,12 @@ fn read_terminal(
 ) -> Result<(SampleCheckpoint, Vec<u8>)> {
     let step = terminal(stage).0;
     let path = root.join(format!("flow-{stage:?}/step-{step:02}.json"));
-    read_controlled(&path, stage, image, grid, shape, cancel)
+    let pair = read_controlled(&path, stage, image, grid, shape, cancel)?;
+    ensure!(
+        pair.0.evaluation.is_none(),
+        "A worker trajectory cannot use a diagnostic checkpoint"
+    );
+    Ok(pair)
 }
 
 const fn terminal(stage: Stage) -> (usize, u32) {
@@ -83,7 +88,14 @@ pub(super) fn read_controlled(
             && record.variant == Variant::Turbo
             && record.seed == seed
             && record.completed == step
-            && record.format == (if record.cuda { 2 } else { 1 })
+            && if record.evaluation.is_some() {
+                record.cuda
+                    && record.stage == Stage::Structure
+                    && record.precision == Precision::Bf16
+                    && record.format == 3
+            } else {
+                record.format == (if record.cuda { 2 } else { 1 })
+            }
             && record.weights_sha256 == weight
             && record.conditioning_sha256 == file_io::digest(image, cancel)?
             && record.occupancy_sha256

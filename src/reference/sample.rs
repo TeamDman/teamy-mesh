@@ -133,7 +133,7 @@ mod tests {
         };
         for (stage, measured, cap) in [
             (NativeStage::Dino, 1618, 2304),
-            (NativeStage::Structure, 2890, 4096),
+            (NativeStage::Structure, 2956, 4096),
             (NativeStage::DecodeStructure, 580, 1024),
             (NativeStage::Shape512, 2906, 4096),
             (NativeStage::DecodeCascade, 1578, 2304),

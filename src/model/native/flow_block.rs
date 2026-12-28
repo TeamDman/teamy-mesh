@@ -1,5 +1,6 @@
 use super::Weights;
 use super::attention::attend;
+use super::attention::attend_full;
 use super::operator_probe::Recorder;
 use super::projection::Projection;
 use super::spatial_rotation::SpatialRotation;
@@ -15,6 +16,7 @@ pub(super) struct FlowBlock<'a> {
     pub(super) rotation: &'a SpatialRotation,
     pub(super) cancel: &'a CancellationScope,
     pub(super) trace: Recorder<'a>,
+    pub(super) full_attention: bool,
 }
 
 const EPSILON: f64 = 1e-6;
@@ -171,11 +173,24 @@ impl FlowBlock<'_> {
         drop(raw_query);
         drop(raw_key);
         drop(raw_value);
-        let attended = attend(Attention::Sdpa, &query, &key, &value, self.cancel)?
+        let (attended, backend) = if self.full_attention {
+            let (output, backend) = attend_full(&query, &key, &value, self.cancel)?;
+            (output, Some(backend))
+        } else {
+            (
+                attend(Attention::Sdpa, &query, &key, &value, self.cancel)?,
+                None,
+            )
+        };
+        let attended = attended
             .f_transpose(1, 2)?
             .f_reshape([batch, tokens, channels])?;
-        self.trace
-            .record(if cross { "cross-heads" } else { "self-heads" }, &attended)?;
+        self.trace.record_with_backend(
+            if cross { "cross-heads" } else { "self-heads" },
+            &attended,
+            backend,
+            Some([&query, &key, &value]),
+        )?;
         let result = linear(&attended, "to_out")?;
         self.trace
             .record(if cross { "cross-output" } else { "self-output" }, &result)?;
@@ -240,6 +255,7 @@ mod tests {
                 prefix: "b".into(),
                 rotation: &rotation,
                 trace: Recorder::default(),
+                full_attention: false,
                 cancel: &scope,
             };
             let opts = (Kind::Float, Device::Cpu);

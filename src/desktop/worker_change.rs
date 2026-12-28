@@ -76,14 +76,19 @@ mod tests {
             let (started, ready) = mpsc::channel();
             let (sent, received) = mpsc::channel();
             let mut task = WorkerChange::start(&parent, move |child| {
+                // The token publishes intent before dispatching listeners. Keep this
+                // registration alive until its callback finishes delivering the reason.
+                let (notify, notice) = mpsc::channel();
                 let _listen = child.register_listener(move |why| {
-                    drop(sent.send(why.to_owned()));
+                    drop(notify.send(why.to_owned()));
                 });
                 started.send(())?;
-                let since = Instant::now();
-                while !child.is_cancelled() && since.elapsed() < Duration::from_secs(3) {
-                    thread::sleep(Duration::from_millis(5));
-                }
+                let reason = notice.recv_timeout(Duration::from_secs(3))?;
+                assert_eq!(
+                    child.cancellation_reason().as_deref(),
+                    Some(reason.as_str())
+                );
+                sent.send(reason)?;
                 child.bail_if_cancelled()?;
                 Ok("unexpected completion".into())
             })?;

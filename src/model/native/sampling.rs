@@ -173,6 +173,7 @@ impl Sampling {
         let mut checkpoint = SampleCheckpoint {
             format: if pass.is_some() { 2 } else { 1 },
             cuda: pass.is_some(),
+            evaluation: None,
             stage: req.stage,
             variant: req.variant,
             seed: plan.seed,

@@ -40,6 +40,7 @@ impl Cells {
                 && first.precision == Precision::F32
                 && first.seed == plan.seed
                 && first.completed == 1
+                && first.evaluation.is_none()
                 && first.format == (if first.cuda { 2 } else { 1 })
                 && first.conditioning_sha256 == anchor.field(image)?.string()?
                 && first.weights_sha256 == manifest.field("turbo")?.field("sha256")?.string()?

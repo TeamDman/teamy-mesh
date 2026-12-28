@@ -12,6 +12,43 @@ pub(crate) const COUNT: usize = 90;
 const HEADER: usize = 7;
 pub(crate) const COLUMNS: usize = HEADER + SAMPLES;
 const RECORD_BYTES: usize = COLUMNS * 4;
+// V2 adds the image activation digest, one backend word and an optional
+// digest of each of the three tensors at the PyTorch SDPA call boundary.
+const EXTRA: usize = 32 + 1 + 3 * 32;
+pub(crate) const EXTENDED: usize = COLUMNS + EXTRA;
+
+fn extras(index: usize, data: &[u8]) -> Result<Option<[u8; EXTRA]>> {
+    if data.is_empty() {
+        return Ok(None);
+    }
+    ensure!(data.len() == EXTRA * 4, "Invalid observation extension");
+    let mut values = [0u8; EXTRA];
+    for (value, word) in values.iter_mut().zip(data.as_chunks::<4>().0) {
+        // Check exact representability by round-tripping each byte, including
+        // zero, rather than trusting the saturating float conversion.
+        #[expect(
+            clippy::cast_possible_truncation,
+            clippy::cast_sign_loss,
+            reason = "Equality below checks the complete source word"
+        )]
+        let byte = f32::from_le_bytes(*word) as u8;
+        ensure!(
+            f32::from(byte).to_le_bytes() == *word,
+            "Invalid operator digest byte"
+        );
+        *value = byte;
+    }
+    let choice = values[32];
+    ensure!(
+        match choice {
+            0 => values[33..].iter().all(|v| *v == 0),
+            1..=4 => matches!(index, 11 | 19),
+            _ => false,
+        },
+        "Unexpected attention metadata at row {index}"
+    );
+    Ok(Some(values))
+}
 
 const FIRST: [(&str, usize); 25] = [
     ("condition", 1_053_696),
@@ -71,17 +108,24 @@ fn packed(n: usize) -> [u8; 4] {
 }
 
 pub(crate) fn validate(bytes: &[u8], cancel: &CancellationScope) -> Result<()> {
-    ensure!(
-        bytes.len() == COUNT * RECORD_BYTES,
-        "Invalid structure operator packet length"
-    );
+    let (version, width) = if bytes.len() == COUNT * EXTENDED * 4 {
+        (2, EXTENDED * 4)
+    } else {
+        ensure!(
+            bytes.len() == COUNT * RECORD_BYTES,
+            "Invalid structure operator packet length"
+        );
+        (1, RECORD_BYTES)
+    };
     let mut pair = None;
-    for (index, row) in bytes.as_chunks::<RECORD_BYTES>().0.iter().enumerate() {
+    for (index, row) in bytes.chunks_exact(width).enumerate() {
         cancel.bail_if_cancelled()?;
         let (name, total) = expected(index);
-        let values = row.as_chunks::<4>().0;
+        let (original, extension) = row.split_at(RECORD_BYTES);
+        let _ = extras(index, extension)?;
+        let values = original.as_chunks::<4>().0;
         ensure!(
-            values[0] == packed(1)
+            values[0] == packed(version)
                 && values[1] == packed(index)
                 && values[2] == packed(usize::from(tag(&name)))
                 && values[3] == packed(total)
@@ -111,6 +155,7 @@ mod native {
     use super::HEADER;
     use super::RECORD_BYTES;
     use super::expected;
+    use super::extras;
     use super::packed;
     use crate::file_io;
     use crate::reference::trace_comparison::capture;
@@ -128,6 +173,8 @@ mod native {
 
     pub(crate) struct Row<'a> {
         pub samples: &'a [u8],
+        pub activation: Option<[u8; 32]>,
+        pub attention: Option<(&'static str, [[u8; 32]; 3])>,
         pub dtype: &'static str,
         pub batch: usize,
         pub slot: usize,
@@ -169,7 +216,19 @@ mod native {
                 label == actual && total == elements,
                 "Expected {label} with {total} elements, received {actual} with {elements}"
             );
-            let data = &self.bytes[index * RECORD_BYTES..(index + 1) * RECORD_BYTES];
+            let width = self.bytes.len() / COUNT;
+            let (data, extension) =
+                self.bytes[index * width..(index + 1) * width].split_at(RECORD_BYTES);
+            let mut activation = None;
+            let mut attention = None;
+            if let Some(meta) = extras(index, extension)? {
+                activation = Some(meta[..32].try_into()?);
+                if meta[32] > 0 {
+                    let backend =
+                        ["math", "flash", "efficient", "cudnn"][usize::from(meta[32] - 1)];
+                    attention = Some((backend, meta[33..].as_chunks::<32>().0.try_into()?));
+                }
+            }
             let header = data.as_chunks::<4>().0;
             let dtype = if header[4] == packed(1) {
                 "f32"
@@ -180,6 +239,8 @@ mod native {
             };
             Ok(Row {
                 samples: &data[4 * HEADER..],
+                activation,
+                attention,
                 dtype,
                 batch: 1 + usize::from(header[5] == packed(2)),
                 slot: usize::from(header[6] == packed(1)),
@@ -211,6 +272,34 @@ mod tests {
                     .copy_from_slice(&[1, i, usize::from(tag(&label)), n, 2, 2, 1].map(packed));
             }
             validate(&matrix, &scope)?;
+            let mut extended = Vec::with_capacity(COUNT * EXTENDED * 4);
+            for (index, row) in matrix.as_chunks::<RECORD_BYTES>().0.iter().enumerate() {
+                extended.extend(packed(2));
+                extended.extend_from_slice(&row[4..]);
+                let mut meta = [[0u8; 4]; EXTRA];
+                meta[0] = packed(255);
+                if matches!(index, 11 | 19) {
+                    meta[32] = packed(2);
+                    meta[33] = packed(128);
+                }
+                extended.extend_from_slice(meta.as_flattened());
+            }
+            validate(&extended, &scope)?;
+            for (at, change) in [
+                (0, packed(1)),
+                (COLUMNS, packed(256)),
+                (COLUMNS, (-0.0f32).to_le_bytes()),
+                (COLUMNS, 0.25f32.to_le_bytes()),
+                (COLUMNS, f32::NAN.to_le_bytes()),
+                (COLUMNS + 32, packed(2)),
+                (COLUMNS + 33, packed(1)),
+                (EXTENDED * 11 + COLUMNS + 32, packed(0)),
+                (EXTENDED * 19 + COLUMNS + 32, packed(5)),
+            ] {
+                let mut bad = extended.clone();
+                bad.as_chunks_mut::<4>().0[at] = change;
+                let _ = validate(&bad, &scope).expect_err("Reject ambiguous digest framing");
+            }
             assert!(validate(&matrix[4..], &scope).is_err());
             for (at, changed) in [
                 (1, packed(4)),

@@ -97,7 +97,7 @@ Each native pass has a measured private allocator peak and a hard cap derived fr
 | `model admission --native-stage` | Measured peak MiB | Allocator cap MiB | Cold free MiB before additional reservations |
 | --- | ---: | ---: | ---: |
 | `dino` | 1,618 | 2,304 | 6,046 |
-| `structure` | 2,890 | 4,096 | 7,838 |
+| `structure` | 2,956 | 4,096 | 7,838 |
 | `decode-structure` | 580 | 1,024 | 4,766 |
 | `shape512` | 2,906 | 4,096 | 7,838 |
 | `decode-cascade` | 1,578 | 2,304 | 6,046 |
@@ -107,7 +107,7 @@ Each native pass has a measured private allocator peak and a hard cap derived fr
 | `decode-texture` | 3,134 | 4,352 | 8,094 |
 | `pipeline` | 3,704 | 5,120 | 8,862 |
 
-The [measurements](qualification.md#measured-cuda-passes) include standalone and complete worker passes. Use `model admission --native-stage pipeline` to inspect the cold estimate for a native job. This command does not reserve a device. Each pass uses its own budget at execution. The isolated Turbo Hybrid reference still requires 20,294 MiB before pending reservations. With 10,645 MiB free and none pending, an otherwise idle RTX 4090 can admit the native pipeline and lacks 9,649 MiB for the reference. An active game or a held inference lock defers either path. Resident apps count against free memory independently of game detection.
+The [measurements](qualification.md#measured-cuda-passes) include standalone and complete worker passes. The structure peak includes the paired bfloat16 diagnostic, which stayed within the same enforced 4,096 MiB ceiling. Use `model admission --native-stage pipeline` to inspect the cold estimate for a native job. This command does not reserve a device. Each pass uses its own budget at execution. The isolated Turbo Hybrid reference still requires 20,294 MiB before pending reservations. With 10,645 MiB free and none pending, an otherwise idle RTX 4090 can admit the native pipeline and lacks 9,649 MiB for the reference. An active game or a held inference lock defers either path. Resident apps count against free memory independently of game detection.
 
 The standalone `model sample --cuda` and `model structure --cuda` commands also expose `--precision bf16` for controlled comparisons. The default is `f32`. In these experiments the neural operators use the selected arithmetic, and dense logits, sampler state, Euler updates and saved tensors use float32. The device cap, admission checks, token limits, threshold, model and seed are unchanged. A sampling checkpoint includes its precision. Worker-owned commands reject an explicit precision change even if the stage request is modified. See [controlled sampler comparisons](qualification.md#precision-and-controlled-sampler-inputs).
 
@@ -152,6 +152,10 @@ A retry recomputes image conditioning and dependent decoder inputs. It validates
 Use `model compare-trace --reference <capture> --conditioning <features.f32>` to [measure DINOv3 differences](qualification.md#conditioning-before-and-after-rounding) before and after bfloat16 conversion. This read-only calculation can use saved encoder output from either native device.
 
 For a [layer comparison](qualification.md#structure-operator-observations), opt into `model trace --operators` or `Client::trace_caddy_diagnostic` with observations enabled. The additional packet records a sample of the image branch on each structure step. The eighth packet still ends a standard capture. In a dedicated CUDA shell pass the complete capture directory to `model sample --operators` and use the matching conditioning. The stand-alone pass requires an uninterrupted seed 42 Turbo structure schedule. A regular worker never enables this diagnostic. Only the comparison metrics belong in shared reports. Keep captured activations, the input and licensed weights local.
+
+The [structure evaluation controls](qualification.md#structure-evaluation-controls) use the captured Turbo conditioning and require `model sample --cuda --operators <capture> --precision bf16`. The optional `--evaluation cuda-clock` computes the time features on the accelerator. The `paired` setting also batches the two guided evaluations, negative first. The `full-attention` setting adds one fused attention call over all queries per layer. It refuses a quadratic math fallback. All controls keep the original CPU noise and Euler arithmetic. Format 3 descriptors record these choices and cannot resume regular jobs.
+
+New operator traces also compare the complete image-branch activations and the three operands at PyTorch attention calls using SHA-256 of contiguous CPU bytes in their original dtype. The receipt reports equality separately from the sampled errors. Earlier observation files have no complete-activation verdict.
 
 ## Isolated Python reference
 

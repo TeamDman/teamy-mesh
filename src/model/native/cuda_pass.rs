@@ -4,7 +4,9 @@ use super::SampleRequest;
 use super::Sampling;
 use super::cuda_mailbox::CudaMailbox;
 use super::operator_probe::OperatorProbe;
+use crate::model::Precision;
 use crate::model::Stage;
+use crate::model::StructureEvaluation;
 use crate::reference::GpuLease;
 use crate::sdk::Backend;
 use crate::sdk::Client;
@@ -45,6 +47,16 @@ fn accelerator_with_limit(operation: i32, ceiling_mib: u32) -> Result<[u64; 4]> 
         "Negative allocator statistics"
     );
     Ok(values.map(i64::unsigned_abs))
+}
+
+/// Read the compiled capability separately from the runtime enable flag.
+pub(super) fn flash_capabilities() -> Result<(bool, bool)> {
+    let [available, enabled, _, _] = accelerator(5)?;
+    ensure!(
+        available <= 1 && enabled <= 1,
+        "Unexpected attention capability"
+    );
+    Ok((available == 1, enabled == 1))
 }
 
 fn validate_request(request: &SampleRequest, diagnostic: bool) -> Result<()> {
@@ -208,11 +220,16 @@ pub(crate) fn sample_cuda(
     client: &Client,
     request: &SampleRequest,
     operators: Option<&Path>,
+    evaluation: Option<StructureEvaluation>,
     observe: impl FnMut(&Progress),
     cancel: &CancellationScope,
 ) -> Result<SampleReport> {
     cancel.bail_if_cancelled()?;
     validate_request(request, operators.is_some())?;
+    ensure!(
+        evaluation.is_none() || (operators.is_some() && request.precision == Precision::Bf16),
+        "Use --evaluation only with --operators and --precision bf16"
+    );
     let probe = if let Some(root) = operators {
         ensure!(
             CudaMailbox::parent()?.is_none(),
@@ -244,6 +261,10 @@ pub(crate) fn sample_cuda(
             }
             if let Some(observer) = &probe {
                 observer.check_input(&job.checkpoint.conditioning_sha256)?;
+                if let Some(profile) = evaluation {
+                    job.checkpoint.format = 3;
+                    job.checkpoint.evaluation = Some(profile);
+                }
             }
             pass.before("native flow parameter read", cancel)?;
             let mut network = Flow::load_on(
@@ -283,7 +304,6 @@ pub(crate) fn sample_cuda(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::model::Precision;
 
     #[test]
     fn observations_require_the_original_whole_structure_trajectory() -> Result<()> {

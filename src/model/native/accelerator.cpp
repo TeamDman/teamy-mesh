@@ -5,6 +5,7 @@
 
 #ifdef MESH_CUDA_SDK
 #include <ATen/cuda/CUDAContextLight.h>
+#include <ATen/native/transformers/cuda/sdp_utils.h>
 #include <c10/cuda/CUDACachingAllocator.h>
 #endif
 
@@ -58,6 +59,14 @@ extern "C" int mesh_accelerator(int operation, std::int64_t* stats, std::uint32_
                 return 6;
 #endif
             }
+            case 5: // Read-only capability observation inside a guarded diagnostic.
+#ifdef MESH_CUDA_SDK
+                stats[0] = sdp::is_flash_attention_available() ? 1 : 0;
+                stats[1] = at::globalContext().userEnabledFlashSDP() ? 1 : 0;
+                return 0;
+#else
+                return 6;
+#endif
             default:
                 return 3;
         }

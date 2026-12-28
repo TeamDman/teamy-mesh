@@ -95,6 +95,7 @@ mod tests {
     use super::*;
     use crate::model::Precision;
     use crate::model::Stage;
+    use crate::model::StructureEvaluation;
     use crate::sdk::Variant;
     use std::fs;
 
@@ -106,6 +107,7 @@ mod tests {
             let original = SampleCheckpoint {
                 format: 1,
                 cuda: false,
+                evaluation: None,
                 stage: Stage::Shape512,
                 variant: Variant::Turbo,
                 seed: 42,
@@ -136,6 +138,17 @@ mod tests {
             let _ = changed
                 .read(&metadata, &scope)
                 .expect_err("device mismatch");
+            changed = original.clone();
+            changed.evaluation = Some(StructureEvaluation::CudaClock);
+            let _ = changed
+                .read(&metadata, &scope)
+                .expect_err("diagnostic mismatch");
+            let payload = facet_json::to_string(&original)?;
+            assert!(!payload.contains("evaluation"));
+            assert_eq!(
+                facet_json::from_str::<SampleCheckpoint>(&payload)?,
+                original
+            );
             changed = original.clone();
             changed.precision = Precision::Bf16;
             let _ = changed

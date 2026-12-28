@@ -14,7 +14,7 @@ $folder=(New-Item -ItemType Directory -Path (Join-Path $PSScriptRoot "../.scratc
 & (Join-Path $PSScriptRoot 'Invoke-MeshCpuProbe.ps1') -ReferenceMachine $ReferenceMachine -Probe operators -Root $folder -Folder $folder
 $data=Get-Content -LiteralPath (Join-Path $folder 'reference.bin') -Raw -Encoding utf8 |ConvertFrom-Json
 if ($data.rows -ne 90 -or $data.samples -ne 1024 -or $data.blocks -ne 30 -or
-    !$data.cpu -or !$data.equal -or !$data.restored -or $data.version -ne '2.11.0+cu128') {
+    !$data.cpu -or !$data.digest -or $data.choices.Count -ne 2 -or $data.choices -contains 0 -or !$data.equal -or !$data.restored -or $data.version -ne '2.11.0+cu128') {
     throw 'Invalid operator fixture receipt'
 }
 $data

@@ -347,6 +347,10 @@ The generated 2,669,436-byte GLB has SHA-256 `28a6af501ee9dc6368228f7630ccb04b2c
 
 Relative to the seven-pass worker, both occupancy grids matched exactly. Later decoder output differed. The final subdivision level had eight different bits. Among 3,458,715 common leaves, 62 of 10,376,145 position components exceeded 0.00002. All 20,752,290 material components met 0.003. The two meshes shared 3,464,764 oriented triangle pairs. The strict comparison failed.
 
+### Teamy AI inspection handoff
+
+The [private CLI test](contract.md#connecting-the-development-build-to-teamy-ai) used the nine-stage caddy output, a separate inspection worker and the local Teamy AI client. It resolved Mesh from its assigned Cargo target. Teamy AI reported one complete item and 2,669,436 of 2,669,436 bytes, 60,000 vertices, 20,000 triangles and an empty review list. The exported bytes reproduced the source GLB digest. The initial test took 881 ms of reported job time and the scripted verification took 848 ms. Both inspection owners shut down. This covers Mesh inspection and export. The aggregator did not submit a generation job in this test.
+
 ### CPU and CUDA worker outputs
 
 Compare the complete caddy runs by passing both sets of decoder folders. Here `$case` is a retained CPU run and `$cuda` a retained native CUDA run. The command also works for two separate native predictions on the same backend if their root masks match.
@@ -526,7 +530,7 @@ foreach ($p in 'bf16','f32') {
 }
 ```
 
-The reference sends one extra 371,160-byte packet after the normal eight tensors. Each of the 90 rows contains the protocol version, ordinal, operator name tag, element count, original dtype, batch size, image slot and 1,024 spaced float32 values. The sample at index `i` comes from logical offset `floor(i × (elements − 1) / 1023)`. The endpoints are included. Short vectors repeat entries. The first step includes the inputs, clock, first block projections and attention, all 30 block outputs, final normalization and output velocity. Steps 2 through 12 include the input tokens, frequency features and velocity. Only the conditioned branch is recorded. Rust checks the complete recipe, array layout, finite values, row order, batch positions and conditioning before using CUDA, then checks the conditioning again before moving weights.
+The first observation format sends one extra 371,160-byte packet after the normal eight tensors. Each of the 90 rows contains the protocol version, ordinal, operator name tag, element count, original dtype, batch size, image slot and 1,024 spaced float32 values. The sample at index `i` comes from logical offset `floor(i × (elements − 1) / 1023)`. The endpoints are included. Short vectors repeat entries. The first step includes the inputs, clock, first block projections and attention, all 30 block outputs, final normalization and output velocity. Steps 2 through 12 include the input tokens, frequency features and velocity. Only the conditioned branch is recorded. Rust checks the complete recipe, array layout, finite values, row order, batch positions and conditioning before using CUDA, then checks the conditioning again before moving weights.
 
 The isolated CPU fixture used 30 small, randomly initialized blocks with eight spatial tokens each. It recorded all 90 rows, selected the image in slot 1 of a two-item batch and slot 0 in a single-item batch, preserved every tested output exactly, and restored the original function after a deliberately incomplete capture. An earlier eight-part production trace continued to pass all four sampler and six grid checks. Requiring operator observations on that trace failed as expected.
 
@@ -535,3 +539,68 @@ These probes synchronize host and device work. Exclude their timings from perfor
 The full production capture subsequently recorded all 90 rows and the exact same eight terminal tensors as the first capture without operator hooks. The GLB digest differed. The operator packet contained bfloat16 observations widened on CPU, with the image in slot 1 of a two-branch batch on steps 1 through 9 and slot 0 of a single branch on steps 10 through 12. The maximum measured allocator reserve was 16,140 MiB. Each standalone native control reproduced the terminal RMS and peak differences in the earlier precision table.
 
 On the first step, native bfloat16 matched the 1,024 sampled components of the conditioning, input tokens and first projection. The first observed mismatch involved four samples of one component in the 256-value timestep frequency vector. Their peak difference was 0.0000076294. The sampled clock and modulation matched, followed by one different component at the first attention input, 146 at the joint QKV projection and 586 at the output velocity. Unsampled values can differ earlier. The float32 control differed already at the rounded model inputs.
+
+### Structure evaluation controls
+
+These diagnostic passes hold the synthetic input, conditioning, Turbo checkpoint, seed 42, grid dimensions, model precision and sampler schedule fixed. Each row adds one change to the previous row. Use a new ID per run in a dedicated PowerShell process. Check the activity and device budget before starting each pass. The commands below assume the operator capture from the previous section.
+
+```powershell
+foreach ($control in 'cuda-clock','paired','full-attention') {
+    $name = "ops-bf16-${control}01"
+    $params = @{
+        TraceRun = 'ops01'
+        Run = $name
+        Precision = 'bf16'
+        Stages = 'structure'
+        Operators = $true
+        Evaluation = $control
+    }
+    .\scripts\Test-TraceFlow.ps1 @params
+    .\scripts\Test-TraceFlow.ps1 @params -CheckOnly
+    foreach ($decoder in 'bf16','f32') {
+        $grid = "ops-$control-$decoder-grid01"
+        .\scripts\Test-TraceGrid.ps1 -TraceRun ops01 -FlowRun $name -Run $grid -Precision $decoder -Cuda
+    }
+}
+```
+
+| Bfloat16 structure pass | Peak reserved MiB | First QKV samples different | First attention output samples different | Final RMS | Maximum difference | Different grid cells |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Separate branches and CPU timestep | 2,768 | 146 | 312 | 0.005656 | 0.167560 | 4 |
+| CUDA timestep | 2,762 | 146 | 312 | 0.006037 | 0.170793 | 4 |
+| Paired branches | 2,956 | 0 | 243 | 0.006067 | 0.185359 | 6 |
+| All queries together | 2,920 | 0 | 243 | 0.006067 | 0.185359 | 6 |
+
+Each sampled comparison used 1,024 components. The RMS and maximum cover all 32,768 active terminal components. The CUDA time features agreed with the reference at every sample on all 12 steps. Pairing reduced the first observed projection error. Both changes increased the final RMS on this input. With paired branches, 3,276 cells matched the reference, four were absent and two additional cells appeared. Float32 and bfloat16 decoding gave the same counts. The full-query pass selected LibTorch's efficient attention backend on Windows for both measured calls. Every saved step was byte-identical to the paired pass with 128-query chunks. Its grid entry follows from this identity. No worker setting changed.
+
+The controls use format 3. Each descriptor records its evaluation mode. A worker rejects a diagnostic trajectory. The CLI refuses experimental settings without an explicit CUDA operator comparison, a matching reference, bfloat16 precision and the complete pinned synthetic schedule. The highest allocator observation across these controls increased the recorded structure peak from 2,890 to 2,956 MiB. Its enforced limit remained 4,096 MiB and cold admission remained 7,838 MiB before pending reservations.
+
+### Complete activation and attention checks
+
+The second observation format adds 129 exact byte values stored as float32 words per row. They represent a SHA-256 digest of the full image-branch activation in its original dtype, a backend tag and three SHA-256 digests of the image-branch query, key and value at the PyTorch attention call. The tag is zero and the operand fields are zero when the call was not observed. Recording happens inside the reference backend context. The transfer contains 417,600 bytes for 90 rows of 1,160 columns. Mesh also accepts the original 90 by 1,031 format. Its comparisons omit whole-tensor results. Both formats validate the exact width, branch positions, numeric fields, operation order and digests of the packet and captured input.
+
+The CPU-only fixture exercised both the default small attention implementation and a second run through PyTorch SDPA. The diagnostic reproduced the original outputs in each case. It verified the positive conditioning digest, checked for both attention input records and restored the original function and hooks after success and incomplete collection.
+
+In a fresh reference capture the ninth packet grew to the expected 417,600 bytes. The eight terminal tensors and all 90 sets of 1,024 original sample values, labels, branch positions and types matched the earlier instrumented reference exactly. The reference generated a 20,000-triangle GLB with two embedded maps and no review flags. Peak allocator reserve was 16,140 MiB. Exclude the diagnostic's 190.484 seconds from performance comparisons.
+
+```powershell
+.\scripts\Test-CaddyTrace.ps1 -ReferenceMachine $machine -Run hash01 -Operators
+$params = @{
+    TraceRun = 'hash01'
+    Run = 'ops-bf16-full-attention-hash01'
+    Precision = 'bf16'
+    Stages = 'structure'
+    Operators = $true
+    Evaluation = 'full-attention'
+}
+.\scripts\Test-TraceFlow.ps1 @params
+.\scripts\Test-TraceFlow.ps1 @params -CheckOnly
+$receipt = Get-Content ".scratch/trace-flow-$($params.Run)/structure.json" -Raw | ConvertFrom-Json -Depth 52
+$ops = $receipt.Receipt.operators
+$ops.observations | Where-Object reference_attention_backend |
+    Select-Object reference_attention_backend, attention_backend, attention_inputs_equal, activation_equal
+```
+
+For the first guided step the paired full-query native control reproduced the first 11 observed image activations byte for byte, from the condition through the normalized keys. The three inputs to self-attention also matched byte for byte in head-major logical order, including the rotated queries and keys. Linux PyTorch used Flash Attention and Windows LibTorch selected efficient attention. The first observed divergence was the self-attention output. Its digest differed and 243 of 1,024 samples differed. At cross-attention, the key and value digests matched while the query digest already differed. This isolates a difference in the self-attention operation on identical inputs. It does not determine the cause of every later divergence or the entire material error.
+
+An independent repeat queried the installed LibTorch 2.11.0+cu128 binary during the guarded run. Its `flash_available` value was false and `flash_enabled` was true. All 12 checkpoints matched the prior full-query controls byte for byte. All 90 measured rows matched the earlier full-digest run. This availability result describes this particular Windows build.

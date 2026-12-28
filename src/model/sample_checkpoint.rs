@@ -1,5 +1,6 @@
 use super::Precision;
 use super::Stage;
+use super::StructureEvaluation;
 use crate::sdk::Variant;
 use facet::Facet;
 
@@ -15,6 +16,9 @@ pub struct SampleCheckpoint {
     /// A CUDA checkpoint must never be resumed on the CPU, or vice versa.
     #[facet(default)]
     pub cuda: bool,
+    /// Format 3 keeps diagnostic arithmetic separate from worker recovery.
+    #[facet(default,skip_serializing_if = Option::is_none)]
+    pub evaluation: Option<StructureEvaluation>,
     pub conditioning_sha256: String,
     pub occupancy_sha256: Option<String>,
     pub shape_sha256: Option<String>,

@@ -23,12 +23,13 @@ def run():
     tags = [int.from_bytes(hashlib.sha256(s.encode("ascii")).digest()[:2], "little")
             for s in labels]
     old_forward = SparseStructureFlowModel.forward
+    old_sdpa = torch.nn.functional.scaled_dot_product_attention
     packets = []
 
     def receive(name, data, dtype):
         if name != "structure-operators" or dtype != "torch.float32":
             raise ValueError("Unexpected packet type")
-        if list(data.shape) != [90, 1031] or not torch.isfinite(data).all():
+        if list(data.shape) != [90, 1160] or not torch.isfinite(data).all():
             raise ValueError("Unexpected observation layout")
         if data[:, 2].tolist() != tags or data[:, 1].tolist() != list(range(90)):
             raise ValueError("Observation order changed")
@@ -36,6 +37,15 @@ def run():
             batch, slot = (2, 1) if i < 57 else (1, 0)
             if row[4:7].tolist() != [1, batch, slot]:
                 raise ValueError("Wrong branch selection")
+        if not (data[:, 0] == 2).all():
+            raise ValueError("Unexpected diagnostic revision")
+        for position in range(90):
+            tag = data[position, 1063].item()
+            if position in (11, 19) and tag:
+                if tag not in (1, 2, 3, 4) or not data[position, 1064:].any():
+                    raise ValueError("Invalid attention metadata")
+            elif data[position, 1063:].any():
+                raise ValueError("Unexpected attention data")
         packets.append(data)
 
     with torch.inference_mode():
@@ -65,7 +75,10 @@ def run():
                 core(tokens[1:], clock[1:], context[1:], transformer_options={})
         if len(packets) != 1 or not torch.equal(call(), baseline):
             raise ValueError("Observation scope cleanup failed")
-        if not torch.all(packets[0][0, 7:] == 1.0):
+        expected = list(hashlib.sha256(context[1].numpy().tobytes()).digest())
+        if packets[0][0, 1031:1063].tolist() != expected:
+            raise ValueError("Condition digest mismatch")
+        if not torch.all(packets[0][0, 7:1031] == 1.0):
             raise ValueError("Negative branch selected")
         # An incomplete collection must reject publication and restore all hooks.
         try:
@@ -77,9 +90,29 @@ def run():
         else:
             raise ValueError("Published an incomplete diagnostic")
         if (SparseStructureFlowModel.forward is not old_forward or len(packets) != 1
+                or torch.nn.functional.scaled_dot_product_attention is not old_sdpa
                 or any(layer._forward_hooks or layer._forward_pre_hooks for layer in core.modules())):
             raise ValueError("Observer leaked")
+        # The normal CPU path may use a non-SDPA implementation. Exercise
+        # the actual SDPA hook separately, strictly on this model-free fixture.
+        from comfy.ldm.trellis2 import model as trellis
+        from comfy.ldm.modules.attention import attention_pytorch
+        saved_attention = trellis.optimized_attention
+        try:
+            trellis.optimized_attention = attention_pytorch
+            sdpa = call()
+            with structure_operators(True, receive):
+                if not torch.equal(sdpa, call()):
+                    raise ValueError("SDPA hook changed the fixture")
+                for _ in range(11):
+                    core(tokens[1:], clock[1:], context[1:], transformer_options={})
+        finally:
+            trellis.optimized_attention = saved_attention
+        if (len(packets) != 2 or torch.nn.functional.scaled_dot_product_attention is not old_sdpa
+                or not (packets[1][[11, 19], 1063] > 0).all()):
+            raise ValueError("SDPA operand observation failed")
         wire.write(json.dumps(dict(rows=len(tags), samples=1024, blocks=len(core.blocks),
+                                   digest=True, choices=packets[1][[11, 19], 1063].tolist(),
                                    cpu=True, equal=True, restored=True,
                                    version=torch.__version__)).encode("utf-8"))
         wire.flush()

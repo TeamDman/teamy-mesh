@@ -17,9 +17,11 @@ mod sample_checkpoint;
 pub use sample_checkpoint::SampleCheckpoint;
 mod schedule;
 mod stage;
+mod structure_evaluation;
 pub use euler_step::EulerStep;
 pub use schedule::Schedule;
 pub use stage::Stage;
+pub use structure_evaluation::StructureEvaluation;
 #[cfg(feature = "native-encoder")]
 pub mod native;
 mod precision;

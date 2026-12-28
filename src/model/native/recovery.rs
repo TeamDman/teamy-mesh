@@ -219,6 +219,7 @@ mod tests {
         SampleCheckpoint {
             format: 1,
             cuda: false,
+            evaluation: None,
             stage: Stage::Shape512,
             variant: Variant::Turbo,
             seed: 42,

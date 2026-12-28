@@ -8,6 +8,8 @@ use eyre::Result;
 use eyre::ensure;
 use eyre::eyre;
 use facet::Facet;
+use sha2::Digest;
+use sha2::Sha256;
 use std::cell::RefCell;
 use std::path::Path;
 use tch::Device;
@@ -19,6 +21,8 @@ use teamy_cancellation::CancellationScope;
 pub struct OperatorReport {
     pub reference_glb_sha256: String,
     pub reference_operators_sha256: String,
+    pub flash_available: bool,
+    pub flash_enabled: bool,
     pub observations: Vec<OperatorMeasurement>,
 }
 
@@ -30,6 +34,18 @@ pub struct OperatorMeasurement {
     pub elements: usize,
     pub reference_dtype: String,
     pub native_dtype: String,
+    /// Recorded for explicitly selected full-query CUDA attention.
+    #[facet(default, skip_serializing_if = Option::is_none)]
+    pub attention_backend: Option<String>,
+    /// Complete image-branch activation in its original data type and logical order.
+    #[facet(default, skip_serializing_if = Option::is_none)]
+    pub activation_equal: Option<bool>,
+    /// Selection at the reference `PyTorch` SDPA boundary, if reached.
+    #[facet(default, skip_serializing_if = Option::is_none)]
+    pub reference_attention_backend: Option<String>,
+    /// Reference and native SDPA inputs in `[query, key, value]` order.
+    #[facet(default, skip_serializing_if = Option::is_none)]
+    pub attention_inputs_equal: Option<[bool; 3]>,
     pub comparison: TraceMetrics,
 }
 
@@ -67,12 +83,33 @@ impl OperatorProbe {
             observations.len() == OPERATOR_COUNT,
             "Incomplete native operator comparison"
         );
+        let (flash_available, flash_enabled) = super::cuda_pass::flash_capabilities()?;
         Ok(OperatorReport {
+            flash_available,
+            flash_enabled,
             reference_glb_sha256: self.source.glb,
             reference_operators_sha256: self.source.digest,
             observations,
         })
     }
+}
+
+fn tensor_digest(value: &Tensor, cancel: &CancellationScope) -> Result<[u8; 32]> {
+    cancel.bail_if_cancelled()?;
+    let n = value.numel();
+    ensure!(
+        (1..=3 * 4096 * 1536).contains(&n),
+        "Invalid activation length"
+    );
+    let cpu = value.f_to_device(Device::Cpu)?.f_contiguous()?;
+    let mut bytes = vec![0; n * cpu.f_kind()?.elt_size_in_bytes()];
+    cpu.f_copy_data_u8(&mut bytes, n)?;
+    let mut hash = Sha256::new();
+    for part in bytes.chunks(256 * 1024) {
+        cancel.bail_if_cancelled()?;
+        hash.update(part);
+    }
+    Ok(hash.finalize().into())
 }
 
 fn samples(value: &Tensor) -> Result<Vec<u8>> {
@@ -119,12 +156,29 @@ impl<'a> Recorder<'a> {
         Ok(())
     }
     pub(super) fn record(self, name: &str, value: &Tensor) -> Result<()> {
+        self.record_with_backend(name, value, None, None)
+    }
+
+    pub(super) fn record_with_backend(
+        self,
+        name: &str,
+        value: &Tensor,
+        backend: Option<&str>,
+        operands: Option<[&Tensor; 3]>,
+    ) -> Result<()> {
         let Some(probe) = self.probe else {
             return Ok(());
         };
         probe.cancel.bail_if_cancelled()?;
         let mut entries = probe.observations.try_borrow_mut()?;
-        let elements = value.numel();
+        let batch = usize::try_from(
+            *value
+                .size()
+                .first()
+                .ok_or_else(|| eyre!("Expected batched activation"))?,
+        )?;
+        ensure!(matches!(batch, 1 | 2), "Invalid native batch");
+        let elements = value.numel() / batch;
         let row = probe.source.row(entries.len(), name, elements)?;
         ensure!(row.step == self.step, "Unexpected operator step for {name}");
         let dtype = match value.f_kind()? {
@@ -133,7 +187,40 @@ impl<'a> Recorder<'a> {
             Kind::Half => "f16",
             other => return Err(eyre!("Unexpected activation dtype {other:?}")),
         };
-        let comparison = TraceMetrics::dense(name, row.samples, &samples(value)?, &probe.cancel)?;
+        let observed = if batch == 2 {
+            ensure!(
+                row.batch == 2 && row.slot == 1,
+                "Unexpected guided branch order"
+            );
+            value.f_narrow(0, 1, 1)?
+        } else {
+            value.shallow_clone()
+        };
+        let cpu = observed.f_to_device(Device::Cpu)?.f_contiguous()?;
+        let comparison = TraceMetrics::dense(name, row.samples, &samples(&cpu)?, &probe.cancel)?;
+        let activation_equal = if let Some(expected) = row.activation {
+            Some(dtype == row.dtype && tensor_digest(&cpu, &probe.cancel)? == expected)
+        } else {
+            None
+        };
+        let mut reference_attention_backend = None;
+        let mut attention_inputs_equal = None;
+        if let Some((choice, digests)) = row.attention {
+            let inputs = operands.ok_or_else(|| eyre!("Missing native attention operands"))?;
+            let mut matches = [false; 3];
+            for (index, input) in inputs.iter().enumerate() {
+                ensure!(
+                    usize::try_from(input.size4()?.0)? == batch,
+                    "Attention input batch mismatch"
+                );
+                let image = input.f_select(0, i64::try_from(batch - 1)?)?;
+                matches[index] = dtype == row.dtype
+                    && input.f_kind()? == value.f_kind()?
+                    && tensor_digest(&image, &probe.cancel)? == digests[index];
+            }
+            reference_attention_backend = Some(choice.to_owned());
+            attention_inputs_equal = Some(matches);
+        }
         entries.push(OperatorMeasurement {
             step: self.step,
             reference_batch: row.batch,
@@ -141,6 +228,10 @@ impl<'a> Recorder<'a> {
             elements,
             reference_dtype: row.dtype.into(),
             native_dtype: dtype.into(),
+            attention_backend: backend.map(str::to_owned),
+            activation_equal,
+            reference_attention_backend,
+            attention_inputs_equal,
             comparison,
         });
         Ok(())
@@ -150,6 +241,27 @@ impl<'a> Recorder<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn full_digest_uses_logical_image_order_and_original_bfloat16_bytes() -> Result<()> {
+        teamy_cancellation::CancellationToken::new().with_scope(|cancel| -> Result<()> {
+            let values = Tensor::f_from_slice(&[1.0_f32, 2.0, 3.0, -0.0])?
+                .f_to_kind(Kind::BFloat16)?
+                .f_view([2, 2])?
+                .f_transpose(0, 1)?;
+            let bytes = [0x3f80_u16, 0x4040, 0x4000, 0x8000].map(u16::to_le_bytes);
+            let expected: [u8; 32] = Sha256::digest(bytes.as_flattened()).into();
+            assert_eq!(tensor_digest(&values, &cancel)?, expected);
+            assert_ne!(
+                tensor_digest(&values.f_to_kind(Kind::Float)?, &cancel)?,
+                expected
+            );
+            cancel.request_cancel("test");
+            let _ =
+                tensor_digest(&values, &cancel).expect_err("Observe cancellation while hashing");
+            Ok(())
+        })
+    }
+
     #[test]
     fn projections_use_logical_row_order_include_endpoints_and_widen_after_gather() -> Result<()> {
         let source = Tensor::f_arange(256, (Kind::Float, Device::Cpu))?

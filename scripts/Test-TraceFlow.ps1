@@ -8,6 +8,7 @@ param(
     [Parameter(Mandatory)][ValidateSet('f32','bf16')][string]$Precision,
     [ValidateSet('structure','shape512','shape1024','texture')][string[]]$Stages=@('structure','shape512'),
     [switch]$Operators,
+    [ValidateSet('standard','cuda-clock','paired','full-attention')][string]$Evaluation='standard',
     [switch]$Resume,
     [switch]$CheckOnly
 )
@@ -18,6 +19,11 @@ $folder=Join-Path $scratch "trace-flow-$Run"
 $mesh=& (Join-Path $PSScriptRoot 'Get-MeshDebugBinary.ps1')
 if ($Operators -and ($Stages -notcontains 'structure' -or $Resume)) {
     throw 'Operator comparison requires a fresh structure pass or -CheckOnly'
+}
+$Evaluation=$Evaluation.ToLowerInvariant()
+$experimental=$Evaluation -ne 'standard'
+if ($experimental -and (!$Operators -or $Precision -ne 'bf16' -or $Stages.Count -ne 1)) {
+    throw 'An evaluation control requires -Operators -Stages structure -Precision bf16'
 }
 $null=& (Join-Path $PSScriptRoot 'Test-CaddyTrace.ps1') -CheckOnly -Run $TraceRun -Executable $mesh -Operators:$Operators
 $reference=(Resolve-Path -LiteralPath (Join-Path $scratch "caddy-trace-$TraceRun/capture")).Path
@@ -41,7 +47,9 @@ function Confirm-MeshTraceCheckpoint([string]$Path,[int]$Number) {
     $payload=Get-Item -LiteralPath ([IO.Path]::ChangeExtension($Path,'f32'))
     if ($header.LinkType -or $header.Length -gt 8192 -or $payload.LinkType -or $payload.Length -gt 4MB) {throw 'Unexpected step files'}
     $item=Get-Content -LiteralPath $Path -Raw | ConvertFrom-Json
-    if (!$item.cuda -or $item.format -ne 2 -or $item.stage -cne $stage -or $item.completed -ne $Number -or
+    $expectedFormat=if($experimental){3}else{2}
+    $mode=if($item.PSObject.Properties['evaluation']){$item.evaluation}else{'standard'}
+    if (!$item.cuda -or $item.format -ne $expectedFormat -or $mode -cne $Evaluation -or $item.stage -cne $stage -or $item.completed -ne $Number -or
         $item.seed -ne $plan.seed -or $item.variant -cne 'turbo' -or $item.precision -cne $Precision -or
         $item.tokens -ne $expected -or $item.conditioning_sha256 -ne $conditioning.sha256 -or
         $item.occupancy_sha256 -ne $maskHash -or $item.shape_sha256 -ne $shapeHash -or
@@ -62,6 +70,7 @@ foreach($selected in $Stages) {
     $out=Join-Path $folder $stage
     $options=@('--stage',$stage,'--variant','turbo','--precision',$Precision,'--seed','42','--conditioning',"$reference/conditioning-$side.f32",'--output',$out,'--cuda')
     if ($Operators -and $stage -eq 'structure') {$options+=@('--operators',$reference)}
+    if ($experimental) { $options+=@('--evaluation',$Evaluation) }
     $maskHash=$null
     $shapeHash=$null
     if ($stage -ne 'structure') {
@@ -116,6 +125,18 @@ foreach($selected in $Stages) {
             $ops.reference_operators_sha256 -ne $trace.parts[8].sha256) {throw 'Missing operator observations'}
         for ($index=0;$index -lt 90;$index++) {
             $row=$ops.observations[$index]
+            if ($trace.parts[8].shape[1] -eq 1160) {
+                if ($row.activation_equal -isnot [bool]) {throw 'Missing activation digest comparison'}
+                if ($row.PSObject.Properties['reference_attention_backend'] -and
+                    ($row.comparison.name -notin 'self-heads','cross-heads' -or
+                     $row.reference_attention_backend -notin 'math','flash','efficient','cudnn' -or
+                     $row.attention_inputs_equal.Count -ne 3 -or
+                     @($row.attention_inputs_equal | Where-Object {$_ -isnot [bool]}).Count)) {
+                    throw 'Invalid attention operand comparison'
+                }
+            }
+            if ($Evaluation -eq 'full-attention' -and $row.comparison.name -in 'self-heads','cross-heads' -and
+                $row.attention_backend -notin 'flash','efficient','cudnn') {throw 'Unexpected attention backend'}
             $number=if($index -lt 57){1}else{2+[Math]::Floor(($index-57)/3)}
             if ($row.step -ne $number -or $row.reference_batch -notin 1,2 -or
                 $row.image_slot -lt 0 -or $row.image_slot -ge $row.reference_batch -or

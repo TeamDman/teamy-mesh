@@ -179,6 +179,7 @@ mod tests {
                     precision: Precision::F32,
                     format: 1,
                     cuda: false,
+                    evaluation: None,
                     tokens: 4096,
                     weights_sha256: h.weights.clone(),
                     conditioning_sha256: h.conditioning.clone(),

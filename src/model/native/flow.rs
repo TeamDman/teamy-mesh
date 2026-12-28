@@ -8,6 +8,7 @@ use super::operator_probe::OperatorProbe;
 use super::operator_probe::Recorder;
 use crate::model::Role;
 use crate::model::Stage;
+use crate::model::StructureEvaluation;
 use crate::sdk::Client;
 use crate::sdk::JobCheckpoint;
 use crate::sdk::Progress;
@@ -194,18 +195,18 @@ impl Flow {
             if let Some(gpu) = pass.as_deref_mut() {
                 gpu.before(&format!("{:?} step {number}", self.stage), cancel)?;
             }
-            let mut evaluate = |branch: &str, context: &Tensor| -> Result<Tensor> {
+            let evaluate = |branch: &str, context: &Tensor| -> Result<Tensor> {
                 no_grad(|| {
                     self.velocity(
                         &job,
                         step.timestep,
                         context,
-                        Recorder::image(operators.as_ref(), number).only(branch == "image"),
+                        Recorder::image(operators.as_ref(), number).only(branch != "negative"),
                         |block| {
                             if let Some(gpu) = pass.as_deref_mut() {
                                 gpu.block(cancel)?;
                             }
-                            progress.items_done += 1;
+                            progress.items_done += if branch == "paired" { 2 } else { 1 };
                             progress.phase = format!(
                                 "{:?} · step {number}/{} · {branch} · block {block}/{BLOCKS}",
                                 self.stage,
@@ -219,17 +220,15 @@ impl Flow {
                     )
                 })
             };
-            let positive = evaluate("image", &job.image)?;
-            let uncond = if step.guidance > 1.0 {
-                Some(evaluate(
-                    "negative",
-                    negative
-                        .as_ref()
-                        .ok_or_else(|| eyre!("Missing negative context"))?,
-                )?)
-            } else {
-                None
-            };
+            let (positive, uncond) = evaluate_branches(
+                &job.image,
+                negative.as_ref(),
+                step.guidance > 1.0,
+                job.checkpoint
+                    .evaluation
+                    .is_some_and(StructureEvaluation::pairs_branches),
+                evaluate,
+            )?;
             cancel.bail_if_cancelled()?;
             job.state = update(
                 &job.state,
@@ -298,13 +297,31 @@ impl Flow {
             input = Tensor::f_cat(&[&input, shape], -1)?;
         }
         // The RNG, Euler update and checkpoint remain on the CPU on both backends.
+        let batch = image.size3()?.0;
         let input = input.f_to_device(image.device())?;
+        let input = if batch == 2 {
+            ensure!(
+                job.checkpoint
+                    .evaluation
+                    .is_some_and(StructureEvaluation::pairs_branches),
+                "A paired branch needs the explicit evaluation control"
+            );
+            input.f_repeat([2, 1, 1])?
+        } else {
+            ensure!(batch == 1, "Unexpected context batch");
+            input
+        };
         let first = trace.first();
         first.record("condition", image)?;
         trace.record("tokens", &input)?;
         let mut x = w.linear(&input, "input_layer", true)?;
         first.record("input", &x)?;
-        let t = time_embedding(time, kind)?.f_to_device(image.device())?;
+        let clock_device = if job.checkpoint.evaluation.is_some() {
+            image.device()
+        } else {
+            Device::Cpu
+        };
+        let t = time_embedding(time, kind, batch, clock_device)?.f_to_device(image.device())?;
         trace.record("frequency", &t)?;
         let hidden = w.linear(&t, "t_embedder.mlp.0", true)?.f_silu()?;
         let clock = w.linear(&hidden, "t_embedder.mlp.2", true)?;
@@ -317,6 +334,8 @@ impl Flow {
                 weights: w,
                 prefix: format!("blocks.{index}"),
                 rotation: &job.rotation,
+                full_attention: job.checkpoint.evaluation
+                    == Some(StructureEvaluation::FullAttention),
                 trace: first.only(index == 0),
                 cancel,
             };
@@ -336,21 +355,93 @@ impl Flow {
             h
         };
         ensure!(
-            out.size3()? == job.state.size3()?,
+            out.size3()? == (batch, 32, job.state.size3()?.2),
             "Network returned unexpected velocity dimensions"
         );
         Ok(out.f_to_kind(Kind::Float)?.f_to_device(Device::Cpu)?)
     }
 }
 
-fn time_embedding(time: f32, kind: Kind) -> Result<Tensor> {
-    let phase = Tensor::f_arange(128, (Kind::Float, Device::Cpu))?
+fn evaluate_branches(
+    image: &Tensor,
+    negative: Option<&Tensor>,
+    guided: bool,
+    paired: bool,
+    mut evaluate: impl FnMut(&str, &Tensor) -> Result<Tensor>,
+) -> Result<(Tensor, Option<Tensor>)> {
+    if !guided {
+        return Ok((evaluate("image", image)?, None));
+    }
+    let negative = negative.ok_or_else(|| eyre!("Missing negative context"))?;
+    if paired {
+        let contexts = Tensor::f_cat(&[negative, image], 0)?;
+        let output = evaluate("paired", &contexts)?;
+        ensure!(output.size3()?.0 == 2, "Expected a negative and image pair");
+        Ok((output.f_narrow(0, 1, 1)?, Some(output.f_narrow(0, 0, 1)?)))
+    } else {
+        Ok((
+            evaluate("image", image)?,
+            Some(evaluate("negative", negative)?),
+        ))
+    }
+}
+
+fn time_embedding(time: f32, kind: Kind, batch: i64, device: Device) -> Result<Tensor> {
+    let phase = Tensor::f_arange(128, (Kind::Float, device))?
         .f_mul_scalar(-(10_000.0_f64.ln()) / 128.0)?
         .f_exp()?;
     let t = Tensor::f_from_slice(&[time])?
+        .f_repeat([batch])?
+        .f_to_device(device)?
         .f_to_kind(kind)?
         .f_to_kind(Kind::Float)?
         .f_unsqueeze(-1)?;
     let angle = t.f_mul(&phase)?;
     Ok(Tensor::f_cat(&[angle.f_cos()?, angle.f_sin()?], -1)?.f_to_kind(kind)?)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn pair_negative_first_and_return_image_first_only_on_guided_steps() -> Result<()> {
+        let image = Tensor::f_from_slice(&[0.75_f32])?.f_view([1, 1, 1])?;
+        let zeros = image.f_zeros_like()?;
+        for (guided, paired, calls) in [
+            (true, true, 1),
+            (true, false, 2),
+            (false, true, 1),
+            (false, false, 1),
+        ] {
+            let mut observed = Vec::new();
+            let (predicted, negative) =
+                evaluate_branches(&image, Some(&zeros), guided, paired, |name, context| {
+                    observed.push(name.to_owned());
+                    if name == "paired" {
+                        assert_eq!(context.size3()?, (2, 1, 1));
+                        assert!(context.f_narrow(0, 0, 1)?.f_equal(&zeros)?);
+                    }
+                    Ok(context.shallow_clone())
+                })?;
+            assert_eq!(observed.len(), calls);
+            assert!(predicted.f_equal(&image)?);
+            assert_eq!(negative.is_some(), guided);
+            if let Some(uncond) = negative {
+                assert!(uncond.f_equal(&zeros)?);
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn paired_clocks_match_the_single_branch_embedding() -> Result<()> {
+        for kind in [Kind::Float, Kind::BFloat16] {
+            let single = time_embedding(1000.0, kind, 1, Device::Cpu)?;
+            let both = time_embedding(1000.0, kind, 2, Device::Cpu)?;
+            assert_eq!(both.size2()?, (2, 256));
+            assert!(single.f_repeat([2, 1])?.f_equal(&both)?);
+        }
+        Ok(())
+    }
 }

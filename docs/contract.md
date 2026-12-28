@@ -26,6 +26,12 @@ $mesh = & ..\teamy-mesh\scripts\Get-MeshDebugBinary.ps1 -CheckoutOnly
 
 Choose `teamy-mesh.exe` for provider requests. The selected Mesh worker launches its own native helper as needed. Only configure software you trust. The helper's ownership checks identify a build directory and cannot authenticate the contents of a binary.
 
+To exercise the handoff from the Mesh checkout, use a trusted local Teamy AI executable and a completed synthetic [nine-stage run](qualification.md#nine-stage-native-cuda-worker). The test creates fresh application profiles below Mesh's private scratch directory. It starts one hidden inspection-only worker with a 45-second lifetime, checks configuration and passes the retained GLB through `inspect mesh`. It verifies the two progress counters, geometry counts, SHA-256 of the exported GLB and the test owner's clean exit. No model is loaded.
+
+```powershell
+.\scripts\Test-AiClient.ps1 -TeamyAi $ai -WorkerRun nine-full01 -Run handoff01
+```
+
 ### Capability response
 
 An example with an inspection worker running follows.
