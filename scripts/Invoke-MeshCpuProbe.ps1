@@ -2,7 +2,7 @@
 # Offline, fixed synthetic probes only. The host never interprets Python.
 [CmdletBinding()]
 param(
-    [Parameter(Mandatory)][ValidateSet('condition','structure','flow','sparse','schedule')][string]$Probe,
+    [Parameter(Mandatory)][ValidateSet('condition','structure','flow','sparse','schedule','interpolation')][string]$Probe,
     [Parameter(Mandatory)][ValidatePattern('^[a-zA-Z0-9][a-zA-Z0-9._-]*$')][string]$ReferenceMachine,
     [Parameter(Mandatory)][string]$Root,
     [Parameter(Mandatory)][string]$Folder,
@@ -98,7 +98,7 @@ function Invoke-MeshCpuReference {
     $chainReader=Join-Path $PSScriptRoot 'Read-MeshFlowChain.ps1'
     $options=@()
     $throughStep=$Through
-    $timeout=if ($Probe -eq 'schedule') {150} else {2400}
+    $timeout=if ($Probe -in 'schedule','interpolation') {150} else {2400}
     if ($Trajectory) {
         $chain=& $chainReader -Stage $Stage -Folder $Folder
         if (!$throughStep) { $throughStep=$chain.Total }
@@ -132,6 +132,7 @@ function Invoke-MeshCpuReference {
     $program = Get-Content -Raw -LiteralPath (Join-Path $PSScriptRoot "../reference/$sourceName.py")
     $mapping = switch ($Probe) {
         'schedule' { @{} }
+        'interpolation' { @{} }
         'condition' { @{ 'licensed-dino/model.safetensors'='/weights/dino.safetensors'; 'caddy-input/input.png'='/opt/input.png' } }
         'structure' { @{ 'weights/shape.safetensors'='/weights/shape.safetensors' } }
         'sparse' { @{ 'weights/shape.safetensors'='/weights/shape.safetensors'; 'weights/texture.safetensors'='/weights/texture.safetensors' } }
@@ -169,7 +170,7 @@ function Invoke-MeshCpuReference {
             }
         }
     }
-    $budget = if ($Probe -in @('flow','sparse')) { '12g' } elseif ($Probe -eq 'schedule') { '4g' } else { '8g' }
+    $budget = if ($Probe -in @('flow','sparse')) { '12g' } elseif ($Probe -in 'schedule','interpolation') { '4g' } else { '8g' }
     $arguments = @(
         'run', '--rm', '--pull=never', '--network=none', '--http-proxy=false',
         '--read-only', '--cap-drop=all', '--security-opt=no-new-privileges',

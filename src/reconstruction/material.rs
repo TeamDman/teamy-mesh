@@ -1,8 +1,10 @@
+use super::sparse_volume::SparseVolume;
 use image::RgbImage;
 use std::array::from_fn;
 
 pub(super) enum Material {
     Samples(Vec<[f32; 6]>),
+    Volume(SparseVolume),
     Map {
         uv: Vec<[f32; 2]>,
         base: RgbImage,
@@ -18,10 +20,16 @@ impl Material {
         clippy::cast_sign_loss,
         reason = "UV coordinates and unit PBR values are clamped. Textures are at most 4096 pixels per side"
     )]
-    pub(super) fn sample(&self, ids: [u32; 3], bary: [f32; 3]) -> [f32; 5] {
+    pub(super) fn sample(
+        &self,
+        ids: [u32; 3],
+        bary: [f32; 3],
+        point: impl FnOnce() -> [f32; 3],
+    ) -> [f32; 5] {
         let interpolate =
             |values: [f32; 3]| values[0] * bary[0] + values[1] * bary[1] + values[2] * bary[2];
         match self {
+            Self::Volume(grid) => grid.sample(point()),
             Self::Samples(values) => from_fn(|i| interpolate(ids.map(|id| values[id as usize][i]))),
             Self::Map {
                 uv,

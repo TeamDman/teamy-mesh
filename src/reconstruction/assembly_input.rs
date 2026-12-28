@@ -18,5 +18,11 @@ pub enum AssemblyInput {
         surface: PathBuf,
         appearance: PathBuf,
     },
+    /// Project onto the source mesh and trilinearly sample the original voxel grid.
+    Volume {
+        surface: PathBuf,
+        appearance: PathBuf,
+        occupancy: PathBuf,
+    },
     Glb(PathBuf),
 }

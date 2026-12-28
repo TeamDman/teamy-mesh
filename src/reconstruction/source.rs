@@ -1,5 +1,6 @@
 use super::AssemblyInput;
 use super::material::Material;
+use super::sparse_volume::SparseVolume;
 use super::surface::Surface;
 use crate::asset::Asset;
 use crate::file_io;
@@ -48,13 +49,19 @@ impl Source {
             AssemblyInput::Decoded {
                 surface,
                 appearance,
-            } => Self::from_decoders(surface, appearance, cancel),
+            } => Self::from_decoders(surface, appearance, None, cancel),
+            AssemblyInput::Volume {
+                surface,
+                appearance,
+                occupancy,
+            } => Self::from_decoders(surface, appearance, Some(occupancy), cancel),
         }
     }
 
     fn from_decoders(
         surface: &Path,
         appearance: &Path,
+        occupancy: Option<&Path>,
         cancel: &CancellationScope,
     ) -> Result<Self> {
         let geometry = DecodeReport::receipt(surface, DecodeTarget::Surface, cancel)?;
@@ -66,6 +73,31 @@ impl Source {
             geometry.guide_sha256.as_ref() == Some(&file_io::digest(&guide, cancel)?),
             "Surface subdivision guide changed after decoding"
         );
+        let grid = if let Some(path) = occupancy {
+            let mask = file_io::read_limited(path, 64 * 64 * 64, cancel)?;
+            ensure!(
+                mask.len() == 64 * 64 * 64
+                    && file_io::digest(&mask, cancel)? == geometry.occupancy_sha256,
+                "Texture grid differs from the decoder input"
+            );
+            let roots = *geometry
+                .grid_counts
+                .first()
+                .ok_or_else(|| eyre!("Missing root count"))?;
+            let levels = DecodeReport::subdivisions(&guide, &geometry.occupancy_sha256, roots)?;
+            ensure!(
+                geometry.grid_counts == texture.grid_counts
+                    && geometry
+                        .grid_counts
+                        .iter()
+                        .copied()
+                        .eq(levels.iter().map(Vec::len).chain([count])),
+                "Material and subdivision counts differ"
+            );
+            Some((mask, levels))
+        } else {
+            None
+        };
         drop(guide);
         ensure!(
             texture.output_cells == count
@@ -116,7 +148,11 @@ impl Source {
         }
         Ok(Self {
             mesh: Surface { points, faces },
-            material: Material::Samples(values),
+            material: if let Some((mask, levels)) = grid {
+                Material::Volume(SparseVolume::new(&mask, levels, values, cancel)?)
+            } else {
+                Material::Samples(values)
+            },
         })
     }
 

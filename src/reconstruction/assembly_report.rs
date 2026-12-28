@@ -6,6 +6,8 @@ use std::path::PathBuf;
 /// The reduction target is a request. Inspection reports the actual triangle count.
 #[derive(Clone, Debug, PartialEq, Facet)]
 pub struct AssemblyReport {
+    /// True when the five PBR terms came from the sparse texture grid.
+    pub volume_sampling: bool,
     pub source_triangles: usize,
     pub extracted_triangles: usize,
     pub requested_triangles: Option<u32>,

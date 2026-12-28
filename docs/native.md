@@ -82,6 +82,8 @@ $shape = "$run\fine\step-04.f32"
 & $native inspect --glb "$run\model.glb"
 ```
 
+For an alternative texture bake, add `--occupancy $mask64` to `model assemble` with the same decoder pair and choose a new output file. The matching 64³ grid and subdivision guide let the baker sample the sparse 1024³ material grid at the projected surface position. The SDK equivalent is `AssemblyInput::Volume`. The receipt sets `volume_sampling` to true for this mode. With no mask, the standard baker interpolates triangle vertex colors.
+
 Each sample step produces `step-NN.f32` in little-endian contiguous channel-major order and a matching JSON descriptor. Use `--until 1` to stop after the first complete step. Rerun the same sampling command with `--resume <folder>\step-01.json` to continue. Resume validates the stage, variant, precision, effective seed, weights and input digests. Files are created without overwrite. A descriptor is the completion marker. A payload without its descriptor is incomplete.
 
 ## Native CUDA sampling

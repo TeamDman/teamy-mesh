@@ -84,7 +84,7 @@ impl DecodeReport {
         Ok(bytes)
     }
 
-    pub(super) fn subdivisions(
+    pub(crate) fn subdivisions(
         bytes: &[u8],
         occupancy: &str,
         count: usize,

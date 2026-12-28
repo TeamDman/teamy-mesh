@@ -43,12 +43,15 @@ impl Frame {
         clippy::cast_possible_truncation,
         reason = "The GLB position accessor stores validated f32 world coordinates"
     )]
+    pub(super) fn world(&self, point: [f32; 3]) -> [f32; 3] {
+        from_fn(|k| (f64::from(point[k]) * self.extent + self.center[k]) as f32)
+    }
     pub(super) fn restore(&self, mesh: &mut Surface, cancel: &CancellationScope) -> Result<()> {
         for (i, point) in mesh.points.iter_mut().enumerate() {
             if i.is_multiple_of(8192) {
                 cancel.bail_if_cancelled()?;
             }
-            *point = from_fn(|k| (f64::from(point[k]) * self.extent + self.center[k]) as f32);
+            *point = self.world(*point);
         }
         Ok(())
     }

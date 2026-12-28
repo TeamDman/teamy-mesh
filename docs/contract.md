@@ -79,6 +79,10 @@ The following excerpt illustrates a queued job. IDs are opaque. Accept additiona
 - A coordinator can set the current profile’s additional pending GPU aggregate with `model reserve --mib 512 --seconds 60` or `Client::reserve_gpu`. This advisory value expires automatically. Replace it with the remaining pending amount as allocations land and clear it with `--mib 0` when done. The exclusive launch lock is independent.
 - `job export --id $id --part model --output .\copy.glb` verifies the retained copy before publishing. Parts `base-color` and `metallic-roughness` write PNGs. Exports refuse to overwrite existing files.
 
+## Replaying native decoders
+
+The SDK accepts `AssemblyInput::Decoded` with the surface and material output directories. To project texels from the sparse volume, use `AssemblyInput::Volume` and supply the decoder’s 64³ occupancy mask as well. The CLI accepts `model assemble --surface <dir> --appearance <dir> --occupancy <occupancy-64.u8> --output <new.glb>`. Mesh checks the mask, subdivision counts and material agreement against both receipts. Omitting the occupancy argument keeps the usual per-vertex interpolation. A GLB input and decoder directories are mutually exclusive.
+
 ## Rust SDK
 
 Use `teamy-mesh = { path = "../teamy-mesh", default-features = false }` and `teamy-cancellation = "=0.8.5"` in a local consumer. The SDK needs neither the desktop feature nor LibTorch. The application lock currently resolves UUID 1.23.4. Its dependency range also admits 1.29.3 used by sibling providers.

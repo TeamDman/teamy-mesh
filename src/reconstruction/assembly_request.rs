@@ -116,7 +116,7 @@ impl AssemblyRequest {
         };
         progress.items_total = Some(u64::try_from(mesh.faces.len())?);
         publish(&mut progress, "Indexing source triangles");
-        let projection = Projection::new(&source, cancel)?;
+        let projection = Projection::new(&source, frame.as_ref(), cancel)?;
         if let Some(step) = step {
             publish(&mut progress, "Projecting reduced geometry");
             mesh.refine(&projection, step, cancel)?;
@@ -151,6 +151,7 @@ impl AssemblyRequest {
         progress.bytes_done = u64::try_from(data.len())?;
         publish(&mut progress, "Complete");
         Ok(AssemblyReport {
+            volume_sampling: matches!(self.input, AssemblyInput::Volume { .. }),
             source_triangles,
             extracted_triangles,
             requested_triangles: (!self.preserve).then_some(self.triangles),

@@ -19,6 +19,9 @@ pub struct ModelAssembleArgs {
     /// Matching model decode --target texture folder.
     #[facet(args::named)]
     pub appearance: Option<String>,
+    /// With both decoder folders, sample sparse colors from this matching 64³ occupancy file.
+    #[facet(args::named)]
+    pub occupancy: Option<String>,
     /// Alternatively, remesh an existing self-contained textured GLB.
     #[facet(args::named)]
     pub glb: Option<String>,
@@ -41,14 +44,21 @@ pub struct ModelAssembleArgs {
 
 impl ModelAssembleArgs {
     pub(crate) fn invoke(self, cancel: &CancellationScope) -> Result<CliOutput> {
-        let input = match (self.glb, self.surface, self.appearance) {
-            (Some(glb), None, None) => AssemblyInput::Glb(glb.into()),
-            (None, Some(surface), Some(appearance)) => AssemblyInput::Decoded {
+        let input = match (self.glb, self.surface, self.appearance, self.occupancy) {
+            (Some(glb), None, None, None) => AssemblyInput::Glb(glb.into()),
+            (None, Some(surface), Some(appearance), Some(occupancy)) => AssemblyInput::Volume {
+                surface: surface.into(),
+                appearance: appearance.into(),
+                occupancy: occupancy.into(),
+            },
+            (None, Some(surface), Some(appearance), None) => AssemblyInput::Decoded {
                 surface: surface.into(),
                 appearance: appearance.into(),
             },
             _ => {
-                bail!("Supply either --glb or both --surface and --appearance");
+                bail!(
+                    "Supply --glb alone or both --surface and --appearance with optional --occupancy"
+                );
             }
         };
         if self.preserve && (self.triangles.is_some() || self.remesh.is_some()) {

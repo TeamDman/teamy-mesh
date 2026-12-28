@@ -1,3 +1,4 @@
+use super::frame::Frame;
 use super::nearest::Nearest;
 use super::node::Node;
 use super::source::Source;
@@ -8,17 +9,23 @@ use teamy_cancellation::CancellationScope;
 
 pub(super) struct Projection<'a> {
     source: &'a Source,
+    frame: Option<&'a Frame>,
     faces: Vec<u32>,
     nodes: Vec<Node>,
 }
 
 impl<'a> Projection<'a> {
-    pub(super) fn new(source: &'a Source, cancel: &CancellationScope) -> Result<Self> {
+    pub(super) fn new(
+        source: &'a Source,
+        frame: Option<&'a Frame>,
+        cancel: &CancellationScope,
+    ) -> Result<Self> {
         let mut faces: Vec<_> = (0..u32::try_from(source.mesh.faces.len())?).collect();
         let mut nodes = Vec::new();
         Node::build(&source.mesh, &mut faces, 0, &mut nodes, cancel)?;
         Ok(Self {
             source,
+            frame,
             faces,
             nodes,
         })
@@ -28,9 +35,13 @@ impl<'a> Projection<'a> {
         let mut nearest = Nearest::default();
         self.search(0, point, &mut nearest, cancel)?;
         ensure!(nearest.distance2.is_finite(), "No source triangle found");
+        Ok(self.projected(&nearest))
+    }
+
+    fn projected(&self, nearest: &Nearest) -> [f32; 3] {
         let [first, second, third] = nearest.ids.map(|id| self.source.mesh.points[id as usize]);
         let [a, b, c] = nearest.bary;
-        Ok(from_fn(|i| first[i] * a + second[i] * b + third[i] * c))
+        from_fn(|i| first[i] * a + second[i] * b + third[i] * c)
     }
 
     pub(super) fn sample(&self, point: [f32; 3], cancel: &CancellationScope) -> Result<[f32; 5]> {
@@ -40,7 +51,10 @@ impl<'a> Projection<'a> {
             nearest.distance2.is_finite(),
             "No source triangle found for the texture"
         );
-        Ok(self.source.material.sample(nearest.ids, nearest.bary))
+        Ok(self.source.material.sample(nearest.ids, nearest.bary, || {
+            let p = self.projected(&nearest);
+            self.frame.map_or(p, |frame| frame.world(p))
+        }))
     }
 
     fn search(

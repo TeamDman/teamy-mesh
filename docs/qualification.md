@@ -10,7 +10,7 @@ Run these checks from the repository root in a dedicated PowerShell 7.4 process.
 .\scripts\Test-Windows.ps1 -Admission
 ```
 
-The Windows run passed 54 default unit tests, 18 integration tests and 69 tests with the native feature set. Some tests run in both configurations. The default suite covers asynchronous worker control, CLI discovery, malformed GLBs, input preparation, reconstruction, worker admission, output conflicts and cancellation. The native set also checks attention, positions, resume validation, spatial neighborhoods and streaming across convolution tiles.
+The Windows run passed 58 default unit tests, 18 integration tests and 75 tests with the native feature set. Some tests run in both configurations. The default suite covers asynchronous worker control, CLI discovery, malformed GLBs, input preparation, reconstruction, worker admission, output conflicts and cancellation. The native set also checks attention, positions, resume validation, spatial neighborhoods and streaming across convolution tiles.
 
 The standard virtual studio test produced 16 captures across five window sizes. The optional admission check produced a seventeenth frame with the selected GPU estimate and verified that no generation worker started. With `-VolumeRun` set to the completed caddy test ID, the same test saved three additional frames. The 32³ view showed 3,269 occupied cells, and the 64³ view showed 13,422. Back and forward restored the correct GLB or verified grid, and a grid-only export was rejected. The standalone launcher also opened a private headless 20,000-triangle demo, saved a 1320 × 840 screenshot, closed and exited successfully. The sizes in points were 1320 × 840, 1280 × 800, 960 × 640, 720 × 560 and 480 × 360. The smaller windows used 125%, 150% and 200% scale, respectively. Inspected the textured viewport, topology, tabs, settings, source and in-progress states for clipped content. The screenshots use the application's egui paint commands and a software rasterizer. A separate no-paint test sends Show, Resize, Hide and Close through the window command channel and asserts the commands returned by eframe’s hidden logic pass. It creates no OS window. Foreground native dialogs, display migration and physical input remain manual checks.
 
@@ -129,6 +129,16 @@ $glb = "$dir/replay-$([guid]::NewGuid().ToString('N')).glb"
 
 The native result preserved the broad proportions of the caddy but changed the lid, colors and leaf emblem. Part of the front label appears smeared. High silhouette overlap does not establish texture parity. Use the isolated GPU reference when that particular output appearance is important.
 
+To compare the two material sampling methods on the same decoded output, add `--occupancy "$dir/probes/decode-Cascade/occupancy-64.u8"` to the replay command and choose a new GLB path. The hash of that grid must match both decoder receipts. The alternative bake projects each texel onto the original triangles and interpolates occupied material voxels around the projected point. The original bake interpolates the three vertex values. The sparse lookup stores prefix counts and child masks for four subdivision levels. Empty neighborhoods use the nearest occupied cell in a radius-two box, then zero if none exists.
+
+On this caddy, the sparse bake produced SHA-256 `a08c5814e292e1803bf0b84d5379668c512e38bd36a7f62736283b8a7a5f9af9` with 20,000 triangles, two embedded maps and no audit flags. The three silhouette scores stayed unchanged and the three color errors became 22.380358, 13.866653 and 16.666602. Both views showed the smeared emblem. This small change leaves the default generation path unchanged.
+
+The isolated CPU interpolation probe loads the pinned sampler with 13 synthetic cells and no model. The checked-in table holds only 26 queries and 130 synthetic material values. The Rust tests compare the five channels per query within 0.000002, including missing neighbors and the fallback search. To verify the table again, use the running rootless connection.
+
+```powershell
+.\scripts\Test-Interpolation.ps1 -ReferenceMachine $connection
+```
+
 To check the first Turbo step for each sparse stage and the full-resolution decoder outputs, use the same case ID and the rootless connection selected earlier. Only inputs matching [the synthetic caddy manifest](../reference/caddy.json) can be mounted. A different backend or a changed occupancy decision can legitimately produce another digest. Investigate such differences before accepting new baseline values.
 
 ```powershell
@@ -183,6 +193,8 @@ A per-step report under `.scratch/caddy-schedule-<run>/<stage>` records the samp
 
 The 12-step Turbo structure check used the same seed 42 and DINOv3 features as the native caddy job. The isolated PyTorch 2.11 CPU run restarted after the first saved step. All 12 comparisons passed, including all nine guided steps. Across 1,572,864 float32 values, the largest per-step RMSE was 1.203e-6, active-channel RMSE was 2.4045e-6 and maximum absolute error was 0.00011799. The independent sampler took 75.86 minutes summed over these steps on the restricted CPU thread. These measurements exclude loading parameters and comparing the results.
 
+All four 512 shape comparisons passed on the same job. Across 418,432 values the largest per-step RMSE was 8.455e-7 and maximum absolute error was 0.00001663. The four reference steps took 9.96 minutes combined.
+
 ## Native CUDA comparisons
 
 Use the native worker build with the cu128 LibTorch distribution and local CUDA headers. Use a dedicated shell. The tests use the synthetic tea caddy and the isolated CPU packets from the preceding procedures. They verify the source, weights, settings and reference identities. Set `$case` to the retained native CPU worker run, `$tokens` to a conditioning comparison, `$grid` to the matching caddy structure comparison, `$detail` to the caddy decoder comparison and `$schedule` to the caddy schedule run. The commands never start a VM.
@@ -204,6 +216,60 @@ $packet = Join-Path $PWD ".scratch/caddy-decoders-$detail/detail/reference.bin"
 The conditioning test compares 512 and 1024 features at the original thresholds. Structure decoding compares all 262,144 logits from the same caddy sample and requires the exact pooled grid. Flow comparison checks every requested float32 checkpoint against the native CPU trajectory. Add `-ReferenceRun $schedule` to compare all selected steps with completed independent CPU packets. For sparse decoders the exact grid, subdivision decisions, triangle order and numerical limits still apply. Each script accepts `-CheckOnly` to inspect saved results without loading a model. A numerical discrepancy fails the script and leaves the comparison available.
 
 For the worker test use `Test-NativeWorker.ps1 -Backend native-cuda -Mode Resume` to cancel and restart, or `-Mode Complete -KeepProbeOutputs` for a full prediction and export-only revision. Give each run a fresh `-Run` value. The GUI test uses a private headless window. No test unloads another application to make room.
+
+### Measured CUDA passes
+
+These measurements used the debug native worker at `0289f8c`, LibTorch 2.11.0+cu128, a single RTX 4090 and the synthetic Turbo caddy at seed 42. The first hardware checks used the full Turbo Hybrid admission budget of 20,294 MiB. A pass started with a clean PyTorch allocator and checked for zero allocated and reserved bytes after clearing its own cache. The cold DINOv3 and dense structure commands were independent of the worker. The four flow commands each ran one step, then restarted from the saved checkpoint. Their two process durations include parameter verification. The decoder commands used the original CPU flow latents. A complete worker has different upstream inputs, cache behavior and timing.
+
+| Command | Process seconds | Peak reserved MiB | Minimum sampled uncommitted MiB |
+| --- | ---: | ---: | ---: |
+| DINOv3 at 512 and 1024 | 8.57 | 1,610 | 19,774 |
+| Structure flow | 24.56 + 37.62 | 2,890 | 17,782 |
+| Dense structure decode | 5.46 | 580 | 20,812 |
+| 512 shape flow | 12.57 + 15.60 | 2,900 | 17,749 |
+| Cascade | 9.50 | 1,572 | 19,812 |
+| 1024 shape flow | 25.75 + 54.32 | 3,690 | 16,965 |
+| Surface decode | 44.11 | 3,124 | 18,260 |
+| Texture flow | 26.00 + 139.57 | 3,700 | 16,447 |
+| Material decode | 39.81 | 3,126 | 18,258 |
+
+The memory columns report different quantities. The allocator peak is private to the CUDA process. Uncommitted memory is a board-wide sampled minimum after deducting pending reservations at each reading. The process durations come from the enclosing test script. Standalone passes include fresh CUDA initialization and do not measure warm generation.
+
+DINOv3 matched the isolated CPU comparisons on both grids. The 512 features had RMSE 2.001e-6 and maximum difference 0.00005674. The 1024 features had RMSE 2.490e-6 and maximum difference 0.00019169. The structure decoder matched every mask byte with logit RMSE 0.00008063 and maximum difference 0.00042725.
+
+| CUDA vs native CPU | Passed steps | Largest active-channel RMSE | Largest absolute difference |
+| --- | ---: | ---: | ---: |
+| Structure | 12/12 | 1.962e-6 | 0.00008798 |
+| 512 shape | 4/4 | 2.312e-6 | 0.00006408 |
+| 1024 shape | 3/4 | 4.971e-6 | 0.00057769 |
+| Texture | 12/12 | 2.261e-6 | 0.00020850 |
+
+The full comparison **failed** at 1024 shape step four. Two of 429,504 values exceeded 0.0005. The maximum occurred at channel 8, token 1513, both zero-based. The scripts retain that failure. All 16 structure and coarse shape comparisons also passed directly against the isolated CPU PyTorch packets, with maximum differences 0.00019631 and 0.00006539.
+
+The 44-cell fixture matched all 1,919 output cells and 1,758 triangles in index order. The full caddy cascade matched every byte in the 64³ grid. The detailed CUDA pair reproduced the CPU guide exactly, including the mismatch at level 3, row 733511, child 7 against the isolated CPU packet. Of the 3,458,720 shared vertices, six position components exceeded 0.00002. The largest material difference was 0.00012327. All 20,752,320 matched material values stayed in tolerance. The geometry check **failed** and 3,464,782 oriented triangle pairs matched.
+
+### Native CUDA worker
+
+The headless Resume check cancelled after the first saved structure step. A second worker verified its digest and entered step two at block 1 of the 570 remaining blocks. Cancelling again left the checkpoint intact and produced no result. The two jobs made progress in separate worker generations.
+
+A complete cold native CUDA job finished in 436.744 seconds including queue overhead (436.638 worker seconds). This run included CPU image encoding, CPU structure decoding and a CPU GLB export. Each CUDA pass had its own process. All 32 Turbo checkpoints were retained with their inputs. The 64³ mask matched the native CPU mask exactly. The 2,676,416-byte result had 20,000 triangles, 10,002 welded vertices, one component, Euler characteristic 2, two 1024 × 1024 maps and no topology flags.
+
+| Stage | Worker seconds | Private peak reserved MiB | Minimum sampled uncommitted MiB |
+| --- | ---: | ---: | ---: |
+| CPU image encoding | 60.560 | — | — |
+| Structure flow | 37.507 | 2,880 | 18,506 |
+| CPU structure decode | 13.436 | — | — |
+| 512 shape flow | 16.331 | 2,900 | 18,486 |
+| Cascade | 7.496 | 1,578 | 19,808 |
+| 1024 shape flow | 54.303 | 3,704 | 17,682 |
+| Surface decode | 45.997 | 3,138 | 18,206 |
+| Texture flow | 138.056 | 3,684 | 17,702 |
+| Material decode | 31.681 | 3,132 | 18,254 |
+| CPU GLB export | 31.153 | — | — |
+
+Across 504 external board readings through worker shutdown, the lowest free reading was 17,682 MiB and the highest used reading was 6,461 MiB. The studio reopened the result and displayed its topology and intermediate grids. The second job reused the decoded geometry and materials, reported no GPU stages and finished the 8,000-triangle revision in 28.356 seconds. The worker released its cache on idle and acknowledged shutdown.
+
+The complete CUDA job produced SHA-256 `e467aef2538d3fa61cb52ece069a28d287b5f80ef137c72a43d2b13221a09ea0`. An independent replay from the saved decoder directories regenerated the identical GLB in 30.550 seconds. Against the archived Turbo Hybrid views, front, side and rear silhouettes had IoU 0.9944805, 0.9939828 and 0.9955731, respectively. Mean absolute RGB errors were 22.387834, 13.875292 and 16.686141 on a 0–255 scale. As on CPU, the right side of the leaf emblem appears smeared.
 
 ## Isolated GPU worker
 
@@ -233,4 +299,4 @@ The cold worker clock includes reference imports, file verification and model lo
 
 The first harness treated the idle status text as a shutdown error after writing all four results. The generation's final record confirmed retirement. A separate check found zero running containers and 20,308 MiB free. Replaying the saved jobs with `-CheckOnly` verified the owner, settings, hashes, GLBs and allocator receipts without loading a model. The SDK now checks a matching retirement record and released owner lock on an active stop request.
 
-The [historical GPU comparison](../../teamy-docs/src/trellis-2.md) recorded 24.96 seconds for warm Turbo Hybrid and 37.22 seconds for stock, with a board peak of 18,245 MiB. This session exercised Turbo Hybrid only. It used the isolated Python GPU implementation. There is no native Rust CUDA throughput measurement.
+The [historical GPU comparison](../../teamy-docs/src/trellis-2.md) recorded 24.96 seconds for warm Turbo Hybrid and 37.22 seconds for stock, with a board peak of 18,245 MiB. This reference session exercised Turbo Hybrid only. It used the isolated Python GPU implementation. The native runs use a different precision policy, export path and residency strategy.

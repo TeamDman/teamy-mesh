@@ -19,6 +19,7 @@ mod quadric;
 mod reduction;
 mod refinement;
 mod source;
+mod sparse_volume;
 mod surface;
 pub use assembly_input::AssemblyInput;
 pub use assembly_report::AssemblyReport;
