@@ -105,6 +105,7 @@ foreach ($choice in $Stages) {
         if ($value.gpu_stage -or $record.Admission) {throw 'Unexpected device activity in CPU control'}
     } else {
         $device=$value.gpu_stage
+        & (Join-Path $PSScriptRoot 'Assert-MeshCudaReport.ps1') -Device $device
         if (!$record.Admission.eligible -or $record.Admission.safety_mib -lt 2048 -or $device.stage -cne $label -or
             $device.peak_reserved_bytes -le 0 -or $device.peak_reserved_bytes -gt 12GB -or $device.incremental_reserved_bytes -ne $device.peak_reserved_bytes) {
             throw "Invalid CUDA $stage receipt"

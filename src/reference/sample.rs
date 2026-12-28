@@ -1,5 +1,6 @@
 use crate::sdk::Exporter;
 use crate::sdk::GpuAdmission;
+use crate::sdk::GpuBoardSamples;
 use crate::sdk::Variant;
 use eyre::Result;
 use eyre::ensure;
@@ -76,6 +77,9 @@ impl Sample {
             eligible: reason.is_none(),
             reason,
         })
+    }
+    pub(super) fn record(&self, pending: u32, board: &mut GpuBoardSamples) -> Result<()> {
+        board.record(self.total, self.free, pending)
     }
     pub(super) fn reserve(&self, pending: u32) -> Result<()> {
         let reserve = GpuAdmission::SAFETY_MIB

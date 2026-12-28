@@ -161,7 +161,7 @@ impl Encoder {
         }
         let report = encoder.weights().clone();
         drop(encoder);
-        let memory = pass.finish("Dino".to_owned())?;
+        let memory = pass.finish("Dino".to_owned(), cancel)?;
         Ok((report, results, memory))
     }
 

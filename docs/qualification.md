@@ -179,6 +179,10 @@ The [pinned Euler implementation](https://github.com/Comfy-Org/ComfyUI/blob/03d6
 
 A per-step report under `.scratch/caddy-schedule-<run>/<stage>` records the sample digest and errors against its matched native result. The check requires identical float32 sigma pairs and guidance. Both full and active-channel RMSE must be at most 0.00002 and the maximum absolute error at most 0.0005. Failed numerical comparisons remain in the report and fail the command. Each reference packet stays local.
 
+### CPU trajectory measurements
+
+The 12-step Turbo structure check used the same seed 42 and DINOv3 features as the native caddy job. The isolated PyTorch 2.11 CPU run restarted after the first saved step. All 12 comparisons passed, including all nine guided steps. Across 1,572,864 float32 values, the largest per-step RMSE was 1.203e-6, active-channel RMSE was 2.4045e-6 and maximum absolute error was 0.00011799. The independent sampler took 75.86 minutes summed over these steps on the restricted CPU thread. These measurements exclude loading parameters and comparing the results.
+
 ## Native CUDA comparisons
 
 Use the native worker build with the cu128 LibTorch distribution and local CUDA headers. Use a dedicated shell. The tests use the synthetic tea caddy and the isolated CPU packets from the preceding procedures. They verify the source, weights, settings and reference identities. Set `$case` to the retained native CPU worker run, `$tokens` to a conditioning comparison, `$grid` to the matching caddy structure comparison, `$detail` to the caddy decoder comparison and `$schedule` to the caddy schedule run. The commands never start a VM.

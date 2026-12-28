@@ -57,6 +57,7 @@ function Confirm-MeshFlowReceipts([int]$ThroughStep) {
         $record=Get-Content -Raw -LiteralPath $item.FullName|ConvertFrom-Json -Depth 64
         $r=$record.Receipt
         $device=$r.gpu_stage
+        & (Join-Path $PSScriptRoot 'Assert-MeshCudaReport.ps1') -Device $device
         $path=Join-Path $out ('step-{0:d2}.json' -f $end)
         $step=Get-Content -Raw -LiteralPath $path|ConvertFrom-Json
         if ($record.Seconds -le 0 -or !$record.Admission.eligible -or $record.Admission.safety_mib -lt 2048 -or

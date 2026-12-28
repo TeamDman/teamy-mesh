@@ -112,7 +112,7 @@ impl StructureDecoder {
         let mut result =
             decoder.decode_on(latent, side, Precision::F32, observe, Some(&pass), cancel)?;
         drop(decoder);
-        result.report.gpu_stage = Some(pass.finish("DecodeStructure".to_owned())?);
+        result.report.gpu_stage = Some(pass.finish("DecodeStructure".to_owned(), cancel)?);
         Ok(result)
     }
 

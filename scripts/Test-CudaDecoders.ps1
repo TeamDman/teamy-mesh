@@ -79,6 +79,7 @@ foreach ($stage in 'cascade','surface','texture') {
     }
     $saved=Get-Content -LiteralPath $receipt -Raw|ConvertFrom-Json -Depth 40
     $record=Get-Content -LiteralPath (Join-Path $destination 'decode.json') -Raw|ConvertFrom-Json -Depth 32
+    & (Join-Path $PSScriptRoot 'Assert-MeshCudaReport.ps1') -Device $record.gpu_stage
     if (($record|ConvertTo-Json -Depth 32 -Compress) -cne ($saved.Report|ConvertTo-Json -Depth 32 -Compress) -or
         $record.target -ne $stage -or $record.precision -ne 'f32' -or $record.latent_sha256 -ne $latent[1] -or
         $record.occupancy_sha256 -ne $mask[1] -or $record.gpu_stage.stage -ne "Decode$stage" -or

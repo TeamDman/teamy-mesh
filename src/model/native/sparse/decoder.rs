@@ -183,7 +183,7 @@ impl SparseDecoder {
             let (decoded, mut report, start) =
                 network.compute(req, inputs, &mut observe, Some(&pass), cancel)?;
             drop(network);
-            report.gpu_stage = Some(pass.finish(CudaStage::Decode(req.target).label())?);
+            report.gpu_stage = Some(pass.finish(CudaStage::Decode(req.target).label(), cancel)?);
             Self::save(decoded, report, start, observe, cancel)
         })
     }

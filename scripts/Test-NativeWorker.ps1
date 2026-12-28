@@ -248,6 +248,9 @@ try {
             if (($result.gpu_stages|ConvertTo-Json -Depth 10 -Compress) -cne ($job.gpu_stages|ConvertTo-Json -Depth 10 -Compress)) {
                 throw 'Terminal snapshot lost completed GPU measurements'
             }
+            foreach($device in $result.gpu_stages) {
+                & (Join-Path $PSScriptRoot 'Assert-MeshCudaReport.ps1') -Device $device
+            }
             if (($result.gpu_stages.stage -join ',') -cne 'Structure,Shape512,DecodeCascade,Shape1024,DecodeSurface,Texture,DecodeTexture' -or
                 @($result.gpu_stages|Where-Object {$_.peak_reserved_bytes -le 0 -or $_.incremental_reserved_bytes -ne $_.peak_reserved_bytes}).Count) {
                 throw 'Missing native CUDA stage measurements'

@@ -4,6 +4,7 @@ use super::sample::Sample;
 use crate::sdk::Client;
 use crate::sdk::Exporter;
 use crate::sdk::GpuAdmission;
+use crate::sdk::GpuBoardSamples;
 use crate::sdk::Settings;
 use crate::sdk::Variant;
 use eyre::Result;
@@ -50,6 +51,7 @@ pub(crate) struct GpuLease {
     client: Client,
     abandoned: bool,
     last_check: Instant,
+    board: GpuBoardSamples,
 }
 
 #[cfg(windows)]
@@ -152,6 +154,7 @@ impl GpuLease {
             abandoned,
             mutex,
             last_check: Instant::now(),
+            board: GpuBoardSamples::default(),
         })
     }
     #[cfg(not(windows))]
@@ -203,24 +206,35 @@ impl GpuLease {
         cancel.bail_if_cancelled()?;
         game_check()?;
         let reading = sample(cancel)?;
+        let pending = self.client.pending_gpu_mib()?;
         reading
-            .budget(
-                settings.variant,
-                settings.exporter,
-                resident_mib,
-                self.client.pending_gpu_mib()?,
-            )?
+            .budget(settings.variant, settings.exporter, resident_mib, pending)?
             .require(stage)?;
+        reading.record(pending, &mut self.board)?;
         game_check()?;
         self.last_check = Instant::now();
         Ok(())
+    }
+    fn record_capacity(&mut self, cancel: &CancellationScope) -> Result<()> {
+        let reading = sample(cancel)?;
+        let pending = self.client.pending_gpu_mib()?;
+        reading.reserve(pending)?;
+        reading.record(pending, &mut self.board)?;
+        self.last_check = Instant::now();
+        Ok(())
+    }
+    #[cfg(feature = "native-encoder")]
+    pub(crate) fn observe(&mut self, cancel: &CancellationScope) -> Result<GpuBoardSamples> {
+        cancel.bail_if_cancelled()?;
+        game_check()?;
+        self.record_capacity(cancel)?;
+        Ok(self.board.clone())
     }
     pub(crate) fn monitor(&mut self, cancel: &CancellationScope) -> Result<()> {
         cancel.bail_if_cancelled()?;
         game_check()?;
         if self.last_check.elapsed() >= Duration::from_secs(4) {
-            sample(cancel)?.reserve(self.client.pending_gpu_mib()?)?;
-            self.last_check = Instant::now();
+            self.record_capacity(cancel)?;
         }
         Ok(())
     }

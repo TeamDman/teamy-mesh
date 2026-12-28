@@ -1,3 +1,4 @@
+use super::GpuBoardSamples;
 use facet::Facet;
 
 /// One timed model stage's private `PyTorch` allocator measurements.
@@ -6,6 +7,9 @@ use facet::Facet;
 #[derive(Clone, Debug, Facet, PartialEq, Eq)]
 pub struct GpuStageMemory {
     pub stage: String,
+    /// Optional device-wide evidence. Separate from allocator measurements.
+    #[facet(default)]
+    pub board: Option<GpuBoardSamples>,
     pub reserved_before_bytes: u64,
     pub peak_reserved_bytes: u64,
     pub incremental_reserved_bytes: u64,
@@ -15,6 +19,7 @@ pub struct GpuStageMemory {
 impl GpuStageMemory {
     pub(crate) fn valid(&self) -> bool {
         !self.stage.is_empty()
+            && self.board.as_ref().is_none_or(GpuBoardSamples::valid)
             && self
                 .peak_reserved_bytes
                 .checked_sub(self.reserved_before_bytes)
@@ -33,6 +38,7 @@ mod tests {
     fn accepts_reuse_but_rejects_inconsistent_incremental_or_peak_readings() {
         let mut row = GpuStageMemory {
             stage: "decode".into(),
+            board: None,
             reserved_before_bytes: 4096,
             peak_reserved_bytes: 4096,
             incremental_reserved_bytes: 0,

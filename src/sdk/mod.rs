@@ -8,9 +8,11 @@ mod client;
 mod configuration;
 mod exporter;
 mod gpu_admission;
+mod gpu_board_samples;
 mod gpu_reservation;
 mod gpu_stage_memory;
 pub use gpu_admission::GpuAdmission;
+pub use gpu_board_samples::GpuBoardSamples;
 pub use gpu_reservation::GpuReservation;
 pub use gpu_stage_memory::GpuStageMemory;
 #[cfg(feature = "native-encoder")]

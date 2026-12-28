@@ -177,6 +177,7 @@ mod tests {
     fn gpu_history_survives_an_interrupted_later_stage_and_starts_fresh_per_job() -> Result<()> {
         let reporter = Reporter::new(Progress::queued(1), Path::new("."));
         let memory = GpuStageMemory {
+            board: None,
             stage: "Structure".to_owned(),
             reserved_before_bytes: 0,
             peak_reserved_bytes: 4096,

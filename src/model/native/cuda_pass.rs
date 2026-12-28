@@ -124,7 +124,13 @@ impl CudaPass {
         Ok(())
     }
 
-    pub(super) fn finish(&self, stage: String) -> Result<GpuStageMemory> {
+    pub(super) fn finish(
+        &self,
+        stage: String,
+        cancel: &CancellationScope,
+    ) -> Result<GpuStageMemory> {
+        let _ = accelerator(0)?;
+        let _ = self.lease.try_borrow_mut()?.observe(cancel)?;
         let [reserved, peak, allocated, active_peak] = accelerator(3)?;
         ensure!(
             reserved == 0 && allocated == 0,
@@ -132,6 +138,7 @@ impl CudaPass {
         );
         let row = GpuStageMemory {
             stage,
+            board: Some(self.lease.try_borrow_mut()?.observe(cancel)?),
             reserved_before_bytes: self.baseline[0],
             peak_reserved_bytes: peak,
             incremental_reserved_bytes: peak
@@ -211,7 +218,7 @@ pub(crate) fn sample_cuda(
                 cancel,
             )?
         };
-        result.gpu_stage = Some(pass.finish(format!("{:?}", request.stage))?);
+        result.gpu_stage = Some(pass.finish(format!("{:?}", request.stage), cancel)?);
         Ok(result)
     })
 }

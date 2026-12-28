@@ -223,6 +223,10 @@ fn memory(stage: CudaStage, data: Option<GpuStageMemory>) -> Result<GpuStageMemo
     let data = data.ok_or_else(|| eyre!("Missing CUDA allocator report"))?;
     ensure!(
         data.valid()
+            && data
+                .board
+                .as_ref()
+                .is_some_and(|b| b.samples >= 6 && b.total_mib == 24_564)
             && data.stage == stage.label()
             && data.peak_reserved_bytes > 0
             && data.peak_reserved_bytes <= 12_288 << 20
