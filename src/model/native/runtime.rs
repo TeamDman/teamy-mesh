@@ -22,7 +22,7 @@ use tempfile::Builder;
 pub(crate) struct NativeRuntime {
     client: Client,
     resident: Option<Pipeline>,
-    cuda: bool,
+    backend: Backend,
 }
 
 impl NativeRuntime {
@@ -34,8 +34,7 @@ impl NativeRuntime {
         cancel.bail_if_cancelled()?;
         require_cpu()?;
         let config = client.configuration()?;
-        let cuda = backend == Backend::NativeCuda;
-        if cuda {
+        if backend.cuda() {
             config.validate(Variant::Turbo)?;
             super::cuda_child::validate_runtime()?;
         }
@@ -48,7 +47,7 @@ impl NativeRuntime {
         Ok(Self {
             client: client.clone(),
             resident: None,
-            cuda,
+            backend,
         })
     }
     pub(crate) fn loaded(&self) -> Option<Variant> {
@@ -108,7 +107,7 @@ impl NativeRuntime {
         #[cfg(windows)]
         memory_check(warm)?;
         if self.resident.is_none() {
-            self.resident = Some(Pipeline::new(&self.client, variant, self.cuda)?);
+            self.resident = Some(Pipeline::new(&self.client, variant, self.backend)?);
         }
         let pipeline = self
             .resident
@@ -118,7 +117,7 @@ impl NativeRuntime {
         // Skip expensive encoding for a fresh job when there is no GPU
         // capacity. Retries and cached revisions may require no device at
         // all. Every actual pass rechecks under the common lease.
-        if self.cuda && !export_only {
+        if self.backend.cuda() && !export_only {
             let checkpoint = recovery
                 .as_deref()
                 .map(|dir| super::recovery::path_for(dir, Stage::Structure).try_exists())

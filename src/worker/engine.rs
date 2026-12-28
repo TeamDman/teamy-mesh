@@ -32,13 +32,13 @@ impl Engine {
                 client, cancel,
             )?)))),
             #[cfg(feature = "native-encoder")]
-            Backend::NativeCpu | Backend::NativeCuda => Ok(Some(Self::Native(Box::new(
-                NativeRuntime::discover(client, backend, cancel)?,
-            )))),
+            Backend::NativeCpu | Backend::NativeCuda | Backend::NativeCudaFull => Ok(Some(
+                Self::Native(Box::new(NativeRuntime::discover(client, backend, cancel)?)),
+            )),
             #[cfg(not(feature = "native-encoder"))]
-            Backend::NativeCpu | Backend::NativeCuda => {
+            Backend::NativeCpu | Backend::NativeCuda | Backend::NativeCudaFull => {
                 eyre::bail!(
-                    "Start native-cpu or native-cuda with the optional teamy-mesh-native executable and scripts/Use-MeshTorch.ps1"
+                    "Start native-cpu, native-cuda or native-cuda-full with the optional teamy-mesh-native executable and scripts/Use-MeshTorch.ps1"
                 );
             }
         }

@@ -1,5 +1,7 @@
 //! Rust/LibTorch execution of the pinned models. CPU unless a guarded CUDA stage is explicitly selected.
 mod cuda_child;
+mod cuda_dense;
+pub(crate) use cuda_dense::DenseFiles;
 mod cuda_mailbox;
 mod cuda_pass;
 mod cuda_stage;

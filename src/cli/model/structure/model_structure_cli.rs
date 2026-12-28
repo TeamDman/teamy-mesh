@@ -43,6 +43,7 @@ impl ModelStructureArgs {
     }
     #[cfg(feature = "native-encoder")]
     pub(crate) fn invoke(self, cancel: &CancellationScope) -> Result<CliOutput> {
+        use crate::model::native::DenseFiles;
         use crate::model::native::StructureDecoder;
         use crate::model::native::StructureLatent;
         use crate::model::native::require_cpu;
@@ -85,7 +86,12 @@ impl ModelStructureArgs {
         let observe = |p: &Progress| tracing::info!(phase=%p.phase,elapsed_ms=p.elapsed_ms,progress=%p.label(),"Native structure");
         let client = Client::local()?;
         let mut result = if self.cuda {
-            StructureDecoder::run_cuda_precision(&client, &input, side, precision, observe, cancel)?
+            let files = DenseFiles {
+                input: self.latent.as_deref(),
+                output: self.output.as_deref(),
+                compare: self.compare.is_some(),
+            };
+            files.structure(&client, &input, side, precision, observe, cancel)?
         } else {
             StructureDecoder::load(&client, observe, cancel)?
                 .decode(&input, side, precision, observe, cancel)?

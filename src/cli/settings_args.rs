@@ -19,7 +19,7 @@ pub struct SettingsArgs {
     /// Flow weights. Default turbo.
     #[facet(args::named)]
     pub variant: Option<Variant>,
-    /// Use rust for native-cpu or native-cuda. Reference supports hybrid (default), native and voyager.
+    /// Use rust for native-cpu, native-cuda or native-cuda-full. Reference supports hybrid (default), native and voyager.
     #[facet(args::named)]
     pub exporter: Option<Exporter>,
     /// Generation seed from 0 to 2147483647. Default 42.

@@ -110,12 +110,32 @@ impl StructureDecoder {
         latent: &StructureLatent,
         side: u32,
         precision: Precision,
+        observe: impl FnMut(&Progress),
+        cancel: &CancellationScope,
+    ) -> Result<StructureVolume> {
+        cancel.bail_if_cancelled()?;
+        Self::run_cuda_owned(
+            client,
+            latent,
+            side,
+            precision,
+            Arc::new(client.model_lease()?),
+            observe,
+            cancel,
+        )
+    }
+
+    pub(super) fn run_cuda_owned(
+        client: &Client,
+        latent: &StructureLatent,
+        side: u32,
+        precision: Precision,
+        lease: Arc<File>,
         mut observe: impl FnMut(&Progress),
         cancel: &CancellationScope,
     ) -> Result<StructureVolume> {
         cancel.bail_if_cancelled()?;
         ensure!(matches!(side, 32 | 64), "Choose a 32 or 64 voxel side");
-        let lease = Arc::new(client.model_lease()?);
         let mut pass = CudaPass::start(client, NativeStage::DecodeStructure, cancel)?;
         pass.before("structure decoder parameter read", cancel)?;
         let mut decoder = Self::load_on(
@@ -132,6 +152,7 @@ impl StructureDecoder {
             decoder.decode_on(latent, side, precision, observe, Some(&pass), cancel)?;
         drop(decoder);
         result.report.gpu_stage = Some(pass.finish("DecodeStructure".to_owned(), cancel)?);
+        drop(lease);
         Ok(result)
     }
 

@@ -38,42 +38,12 @@ pub struct ModelEncodeArgs {
 }
 
 impl ModelEncodeArgs {
-    #[cfg(not(feature = "native-encoder"))]
-    pub(crate) fn invoke(self, cancel: &CancellationScope) -> Result<CliOutput> {
-        cancel.bail_if_cancelled()?;
-        let _ = self;
-        eyre::bail!(
-            "Use teamy-mesh-native with feature native-encoder and LibTorch 2.11.0. See scripts/Use-MeshTorch.ps1."
-        );
-    }
-
     #[cfg(feature = "native-encoder")]
-    pub(crate) fn invoke(self, cancel: &CancellationScope) -> Result<CliOutput> {
-        use crate::asset::SourceImage;
-        use crate::model::native::Encoder;
-        use crate::model::native::Encoding;
-        use crate::model::native::require_cpu;
-        use crate::sdk::Client;
-        use crate::sdk::Progress;
+    fn validate_outputs(&self, sides: &[u32]) -> Result<()> {
         use eyre::ensure;
         use std::path::Path;
-        let storage = self.storage.unwrap_or_default();
-        let attention = self.attention.unwrap_or_default();
-        if self.cuda {
-            ensure!(
-                storage == DinoStorage::F16 && attention == Attention::Sdpa && self.trace.is_none(),
-                "CUDA conditioning requires f16 parameter storage with sdpa and no activation trace"
-            );
-        } else {
-            require_cpu()?;
-        }
-        tch::set_num_threads(1);
-        let source = SourceImage::open(Path::new(&self.image), cancel)?;
-        let sides = self
-            .resolution
-            .map_or_else(|| vec![512, 1024], |side| vec![side]);
         let filename = |side: u32| format!("conditioning-{side}.f32");
-        for &side in &sides {
+        for &side in sides {
             ensure!(matches!(side, 512 | 1024), "Resolution must be 512 or 1024");
             if let Some(dir) = &self.output {
                 ensure!(
@@ -103,6 +73,46 @@ impl ModelEncodeArgs {
                 );
             }
         }
+        Ok(())
+    }
+
+    #[cfg(not(feature = "native-encoder"))]
+    pub(crate) fn invoke(self, cancel: &CancellationScope) -> Result<CliOutput> {
+        cancel.bail_if_cancelled()?;
+        let _ = self;
+        eyre::bail!(
+            "Use teamy-mesh-native with feature native-encoder and LibTorch 2.11.0. See scripts/Use-MeshTorch.ps1."
+        );
+    }
+
+    #[cfg(feature = "native-encoder")]
+    pub(crate) fn invoke(self, cancel: &CancellationScope) -> Result<CliOutput> {
+        use crate::asset::SourceImage;
+        use crate::model::native::DenseFiles;
+        use crate::model::native::Encoder;
+        use crate::model::native::Encoding;
+        use crate::model::native::require_cpu;
+        use crate::sdk::Client;
+        use crate::sdk::Progress;
+        use eyre::ensure;
+        use std::path::Path;
+        let storage = self.storage.unwrap_or_default();
+        let attention = self.attention.unwrap_or_default();
+        if self.cuda {
+            ensure!(
+                storage == DinoStorage::F16 && attention == Attention::Sdpa && self.trace.is_none(),
+                "CUDA conditioning requires f16 parameter storage with sdpa and no activation trace"
+            );
+        } else {
+            require_cpu()?;
+        }
+        tch::set_num_threads(1);
+        let source = SourceImage::open(Path::new(&self.image), cancel)?;
+        let sides = self
+            .resolution
+            .map_or_else(|| vec![512, 1024], |side| vec![side]);
+        let filename = |side: u32| format!("conditioning-{side}.f32");
+        self.validate_outputs(&sides)?;
         let observe = |p: &Progress| tracing::info!(phase=%p.phase,elapsed_ms=p.elapsed_ms,progress=%p.label(),"Native conditioning");
         let client = Client::local()?;
         let inputs = sides
@@ -110,7 +120,12 @@ impl ModelEncodeArgs {
             .map(|&s| source.prepare(s, cancel))
             .collect::<Result<Vec<_>>>()?;
         let (weights, features, gpu_stage) = if self.cuda {
-            let (w, f, g) = Encoder::run_cuda_once(&client, &inputs, observe, cancel)?;
+            let files = DenseFiles {
+                input: Some(&self.image),
+                output: self.output.as_deref(),
+                compare: self.compare.is_some(),
+            };
+            let (w, f, g) = files.encode(&client, &inputs, observe, cancel)?;
             (w, f, Some(g))
         } else {
             let encoder = Encoder::load_with_storage(&client, storage, observe, cancel)?;

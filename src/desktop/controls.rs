@@ -188,7 +188,7 @@ fn generation(ui: &mut Ui, settings: &mut Settings, backend: Option<Backend>) {
         &mut settings.variant,
         &[(Variant::Turbo, "Turbo"), (Variant::Stock, "Stock")],
     );
-    if backend == Some(Backend::NativeCuda) && settings.variant != Variant::Turbo {
+    if backend.is_some_and(Backend::cuda) && settings.variant != Variant::Turbo {
         ui.colored_label(WARN, "CUDA requires Turbo");
     }
     exporter_field(ui, settings, backend);
@@ -350,6 +350,7 @@ pub(super) fn draw(
         match state.worker.backend {
             Backend::NativeCpu => "Generate on CPU",
             Backend::NativeCuda => "Generate with CUDA",
+            Backend::NativeCudaFull => "Generate · Full CUDA",
             _ => "Generate mesh",
         },
         width,

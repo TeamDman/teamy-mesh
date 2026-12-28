@@ -4,7 +4,6 @@ use super::DecodeRequest;
 use super::SampleRequest;
 use super::cuda_stage::CudaStage;
 use crate::model::Precision;
-use crate::sdk::Backend;
 use crate::sdk::Client;
 use crate::sdk::JobCheckpoint;
 use crate::sdk::JobId;
@@ -57,7 +56,7 @@ impl CudaMailbox {
             None => Ok((client.model_lease()?, None)),
         }
     }
-    fn parent() -> Result<Option<JobId>> {
+    pub(super) fn parent() -> Result<Option<JobId>> {
         let Some(value) = env::var_os(PARENT) else {
             return Ok(None);
         };
@@ -129,7 +128,7 @@ impl CudaMailbox {
         Self::connect(client, id, root, stage, Some(request.seed))
     }
 
-    fn connect(
+    pub(super) fn connect(
         client: &Client,
         id: JobId,
         root: &Path,
@@ -176,7 +175,7 @@ impl CudaMailbox {
         ensure!(
             worker.running
                 && !worker.stopping
-                && worker.backend == Backend::NativeCuda
+                && self.stage.supported(worker.backend)
                 && worker.generation == self.generation
                 && worker.active.as_ref() == Some(&self.id)
                 && owner_alive(&self.client.home().join("model.lock"))?
@@ -251,6 +250,7 @@ mod tests {
     use super::*;
     use crate::model::DecodeTarget;
     use crate::model::Stage;
+    use crate::sdk::Backend;
     use crate::sdk::JobSpec;
     use crate::sdk::Settings;
     use crate::sdk::WorkerStatus;

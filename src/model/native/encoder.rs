@@ -127,6 +127,23 @@ impl Encoder {
     pub fn run_cuda_once(
         client: &Client,
         inputs: &[Prepared],
+        observe: impl FnMut(&Progress),
+        cancel: &CancellationScope,
+    ) -> Result<(WeightReport, Vec<Features>, GpuStageMemory)> {
+        cancel.bail_if_cancelled()?;
+        Self::run_cuda_owned(
+            client,
+            inputs,
+            Arc::new(client.model_lease()?),
+            observe,
+            cancel,
+        )
+    }
+
+    pub(super) fn run_cuda_owned(
+        client: &Client,
+        inputs: &[Prepared],
+        lease: Arc<File>,
         mut observe: impl FnMut(&Progress),
         cancel: &CancellationScope,
     ) -> Result<(WeightReport, Vec<Features>, GpuStageMemory)> {
@@ -135,7 +152,6 @@ impl Encoder {
             (1..=2).contains(&inputs.len()),
             "Choose one or both DINOv3 grids"
         );
-        let lease = Arc::new(client.model_lease()?);
         let mut pass = CudaPass::start(client, NativeStage::Dino, cancel)?;
         pass.before("DINOv3 parameter read", cancel)?;
         let mut encoder = Self::load_on(
@@ -163,6 +179,7 @@ impl Encoder {
         let report = encoder.weights().clone();
         drop(encoder);
         let memory = pass.finish("Dino".to_owned(), cancel)?;
+        drop(lease);
         Ok((report, results, memory))
     }
 

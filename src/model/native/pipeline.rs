@@ -16,6 +16,7 @@ use crate::model::DinoStorage;
 use crate::model::Precision;
 use crate::model::Stage;
 use crate::reconstruction::AssemblyRequest;
+use crate::sdk::Backend;
 use crate::sdk::Client;
 use crate::sdk::JobCheckpoint;
 use crate::sdk::Variant;
@@ -38,7 +39,7 @@ pub(super) struct Pipeline {
     pub(super) variant: Variant,
     encoder: Option<Encoder>,
     flows: [Option<Flow>; 4],
-    cuda: bool,
+    backend: Backend,
     structure: Option<StructureDecoder>,
     shape: Option<SparseDecoder>,
     texture: Option<SparseDecoder>,
@@ -53,7 +54,7 @@ fn resident<T>(slot: &mut Option<T>, load: impl FnOnce() -> Result<T>) -> Result
 }
 
 impl Pipeline {
-    pub(super) fn new(client: &Client, variant: Variant, cuda: bool) -> Result<Self> {
+    pub(super) fn new(client: &Client, variant: Variant, backend: Backend) -> Result<Self> {
         let lease = Arc::new(client.model_lease()?);
         client.configuration()?.validate(variant)?;
         Ok(Self {
@@ -62,7 +63,7 @@ impl Pipeline {
             variant,
             encoder: None,
             flows: from_fn(|_| None),
-            cuda,
+            backend,
             structure: None,
             shape: None,
             texture: None,
@@ -72,9 +73,11 @@ impl Pipeline {
 
     /// Completed retry checkpoints can bypass individual flow loads.
     pub(super) fn fully_loaded(&self) -> bool {
+        // Full CUDA retains the decoded pair but releases every parameter
+        // set after its pass. Only an export-only revision can be warm.
         self.encoder.is_some()
             && self.structure.is_some()
-            && (self.cuda
+            && (self.backend.cuda()
                 || (self.shape.is_some()
                     && self.texture.is_some()
                     && self.flows.iter().all(Option::is_some)))
@@ -175,6 +178,12 @@ impl Pipeline {
     }
 
     fn condition(&mut self, job: &NativeJob<'_>, bytes: Vec<u8>) -> Result<()> {
+        if self.backend == Backend::NativeCudaFull {
+            // The child opens the original verified, staged PNG by job ID.
+            drop(bytes);
+            let memory = super::cuda_dense::condition(&self.client, job)?;
+            return job.reporter.gpu_stage(memory);
+        }
         let image = SourceImage::decode(bytes, job.cancel)?;
         let encoder = resident(&mut self.encoder, || {
             Encoder::load_resident(
@@ -223,7 +232,7 @@ impl Pipeline {
         let mut prepared = Sampling::prepare(&request, job.cancel)?;
         // The supervisor remains CPU-only. It validates the next recorded
         // step before launching a short-lived, independently guarded sampler.
-        if self.cuda {
+        if self.backend.cuda() {
             prepared.checkpoint.cuda = true;
             prepared.checkpoint.format = 2;
         }
@@ -245,7 +254,7 @@ impl Pipeline {
                 return Ok(latent);
             }
         }
-        if self.cuda {
+        if self.backend.cuda() {
             let (path, memory) = super::cuda_child::sample(&self.client, job, &request, &prepared)?;
             job.reporter.gpu_stage(memory)?;
             return Ok(path);
@@ -271,6 +280,11 @@ impl Pipeline {
     }
 
     fn occupancy(&mut self, job: &NativeJob<'_>, latent: &Path) -> Result<PathBuf> {
+        if self.backend == Backend::NativeCudaFull {
+            let (mask, memory) = super::cuda_dense::structure(&self.client, job, latent)?;
+            job.reporter.gpu_stage(memory)?;
+            return Ok(mask);
+        }
         let input = StructureLatent::open(latent, job.cancel)?;
         let decoder = resident(&mut self.structure, || {
             StructureDecoder::load_resident(
@@ -305,7 +319,7 @@ impl Pipeline {
             precision: Precision::F32,
             output: folder.join(format!("decode-{target:?}")),
         };
-        if self.cuda {
+        if self.backend.cuda() {
             let (output, memory) = super::cuda_child::decode(&self.client, job, &request)?;
             job.reporter.gpu_stage(memory)?;
             return Ok(output);

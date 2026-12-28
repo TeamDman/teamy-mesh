@@ -12,7 +12,6 @@ use super::native_job::NativeJob;
 use crate::file_io;
 use crate::model::DecodeReport;
 use crate::model::DecodeTarget;
-use crate::sdk::Backend;
 use crate::sdk::Client;
 use crate::sdk::GpuStageMemory;
 use crate::sdk::JobCheckpoint;
@@ -68,12 +67,12 @@ pub(super) fn validate_runtime() -> Result<()> {
     Ok(())
 }
 
-fn command(client: &Client, root: &Path, stage: CudaStage) -> Result<Command> {
+pub(super) fn command(client: &Client, root: &Path, stage: CudaStage) -> Result<Command> {
     let parent = client.worker_status()?;
     ensure!(
         parent.running
             && !parent.stopping
-            && parent.backend == Backend::NativeCuda
+            && stage.supported(parent.backend)
             && parent.pid == process::id(),
         "Not the generation owner"
     );
@@ -219,7 +218,7 @@ pub(super) fn sample(
     Ok((path, memory(task, report.gpu_stage)?))
 }
 
-fn memory(stage: CudaStage, data: Option<GpuStageMemory>) -> Result<GpuStageMemory> {
+pub(super) fn memory(stage: CudaStage, data: Option<GpuStageMemory>) -> Result<GpuStageMemory> {
     let data = data.ok_or_else(|| eyre!("Missing CUDA allocator report"))?;
     ensure!(
         data.valid()
@@ -308,7 +307,7 @@ pub(super) fn decode(
     Ok((report.output, memory(stage, report.gpu_stage)?))
 }
 
-fn launch(
+pub(super) fn launch(
     client: &Client,
     job: &NativeJob<'_>,
     root: &Path,

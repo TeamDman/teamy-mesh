@@ -1,13 +1,13 @@
 #Requires -Version 7.4
 # Exercise the actual Windows executable pair without opening a visible window.
 # Cancel tests early interruption. Resume proves a worker restart and restored
-# step. Complete runs the full graph on CPU with optional native CUDA sampling and sparse decoders.
+# step. Complete runs the selected CPU or CUDA pipeline including export and rebake.
 [CmdletBinding()]
 param(
     [ValidateSet('Cancel','Resume','Complete')][string]$Mode = 'Cancel',
     [ValidatePattern('^[a-zA-Z0-9_-]+$')][string]$Run = [guid]::NewGuid().ToString('N'),
     [switch]$KeepProbeOutputs,
-    [ValidateSet('native-cpu','native-cuda')][string]$Backend='native-cpu',
+    [ValidateSet('native-cpu','native-cuda','native-cuda-full')][string]$Backend='native-cpu',
     [string]$Executable,
     [string]$Fixture=(Join-Path $PSScriptRoot '..\..\teamy-docs\.scratch\trellis\caddy-input\input.png')
 )
@@ -16,6 +16,7 @@ if (!$Executable) { $Executable = & (Join-Path $PSScriptRoot 'Get-MeshDebugBinar
 Set-StrictMode -Version Latest
 $Executable=(Resolve-Path -LiteralPath $Executable).Path
 $Fixture=(Resolve-Path -LiteralPath $Fixture).Path
+$cuda=$Backend -in 'native-cuda','native-cuda-full'
 $hash=(Get-FileHash -LiteralPath $Fixture -Algorithm SHA256).Hash
 if ($hash -ne '5e4878890c8f9b8e0feb8d300a5e551957a9fae3ed68ad26a84aa0c283cb7fb9') {
     throw 'Use only the qualified synthetic PNG in this test'
@@ -29,11 +30,11 @@ if ([IO.DriveInfo]::new([IO.Path]::GetPathRoot($root)).AvailableFreeSpace -lt 2G
 }
 & (Join-Path $PSScriptRoot 'Assert-MeshTestSpace.ps1')
 & (Join-Path $PSScriptRoot 'Assert-MeshTestActivity.ps1')
-if ($Backend -eq 'native-cuda') {
+if ($cuda) {
     $initial=& (Join-Path $PSScriptRoot 'Assert-MeshCudaAdmission.ps1') -Executable $Executable -Stage pipeline
 }
 $null=New-Item -Path $root -ItemType Directory
-if ($Backend -eq 'native-cuda') {$initial|ConvertTo-Json|Set-Content -LiteralPath (Join-Path $root 'admission.json') -Encoding utf8NoBOM}
+if ($cuda) {$initial|ConvertTo-Json|Set-Content -LiteralPath (Join-Path $root 'admission.json') -Encoding utf8NoBOM}
 $oldProfile=$env:TEAMY_MESH_HOME
 $env:TEAMY_MESH_HOME=Join-Path $root 'profile'
 $owner=$null
@@ -138,7 +139,12 @@ try {
             Write-Host ("{0:n1}s  {1}" -f $elapsed.Elapsed.TotalSeconds,$last)
         }
         if ($job.state -in 'succeeded','failed','partial','cancelled') {break}
-        if (!$frame -and $job.stage -like 'DINOv3*transformer' -and $job.stage_progress.items_done -gt 0) {
+        # The device encoder can finish before another polling interval.
+        # Use actual bytes verified during its first load as an early signal.
+        $loadingDino=$Backend -eq 'native-cuda-full' -and $job.gpu_stages.Count -eq 0 -and
+            $job.stage -eq 'checking weights' -and $job.stage_progress.bytes_done -gt 0
+        $transforming=$job.stage -like 'DINOv3*transformer' -and $job.stage_progress.items_done -gt 0
+        if (!$frame -and ($loadingDino -or $transforming)) {
             $null=Invoke-MeshWorkerTest studio refresh --window $window
             Save-MeshWorkerFrame 'encoding'
             $null=Invoke-MeshWorkerTest window resize --id $window --width 480 --height 360 --scale 2
@@ -162,7 +168,7 @@ try {
         }
         # A CUDA pass can advance to the next step before another block event.
         # Cancel as soon as the first durable receipt is visible on that backend.
-        $committed=$Backend -eq 'native-cuda' -and $job.last_checkpoint -and $job.last_checkpoint.stage -eq 'structure' -and $job.last_checkpoint.completed -eq 1
+        $committed=$cuda -and $job.last_checkpoint -and $job.last_checkpoint.stage -eq 'structure' -and $job.last_checkpoint.completed -eq 1
         if ($Mode -eq 'Resume' -and !$cancelled -and ($committed -or $job.stage -like 'Structure *step 2/12 *block *')) {
             $null=Invoke-MeshWorkerTest job cancel --id $id
             $cancelled=$true
@@ -170,7 +176,7 @@ try {
         if ($Mode -eq 'Resume' -and $elapsed.Elapsed.TotalMinutes -gt 25) {throw 'First checkpoint took too long'}
         if ($Mode -eq 'Cancel' -and $elapsed.Elapsed.TotalMinutes -gt 5) {throw 'Native cancellation test exceeded its bound'}
         if ($Mode -eq 'Complete' -and $elapsed.Elapsed.TotalHours -gt 16) {throw 'Native run exceeded its test bound'}
-        if ($Mode -eq 'Resume' -and $Backend -eq 'native-cuda') { Start-Sleep -Milliseconds 50 }
+        if ($Mode -eq 'Resume' -and $cuda) { Start-Sleep -Milliseconds 50 }
         elseif ($elapsed.Elapsed.TotalMinutes -gt 2) { Start-Sleep -Seconds 4 } else { Start-Sleep -Milliseconds 250 }
     }
     $job | ConvertTo-Json -Depth 60 | Set-Content -LiteralPath (Join-Path $root 'job.json') -Encoding utf8NoBOM
@@ -184,7 +190,7 @@ try {
             $packet=Join-Path $env:TEAMY_MESH_HOME "jobs\$id\flow-Structure.resume"
             $receipt=Get-FileHash -LiteralPath $packet -Algorithm SHA256
             $header=Get-Content -LiteralPath $packet -Encoding utf8 -TotalCount 1 | ConvertFrom-Json
-            if ($header.cuda -ne ($Backend -eq 'native-cuda')) {throw 'The checkpoint device is incorrect'}
+            if ($header.cuda -ne ($cuda)) {throw 'The checkpoint device is incorrect'}
             if ($header.stage -ne 'structure' -or $header.completed -ne 1 -or $header.seed -ne 42) {throw 'Missing completed first step'}
             $state=Invoke-MeshWorkerTest worker status
             if ($state.generation -ne $owner) {throw 'Worker changed before restart'}
@@ -212,7 +218,7 @@ try {
                     $null=Invoke-MeshWorkerTest job cancel --id $retried.id
                 }
                 if ([DateTime]::UtcNow -gt $limit) {throw 'Timed out waiting for the resumed stage'}
-                if ($Backend -eq 'native-cuda') { Start-Sleep -Milliseconds 50 } else { Start-Sleep -Milliseconds 400 }
+                if ($cuda) { Start-Sleep -Milliseconds 50 } else { Start-Sleep -Milliseconds 400 }
             } until ($retried.state -in 'failed','partial','succeeded','cancelled')
             if (!$observed -or $retried.state -ne 'cancelled' -or $retried.result -or (Test-Path -LiteralPath $output)) {throw "Unexpected retry outcome $($retried.state) $($retried.error)"}
             if (!$retried.last_checkpoint.restored -or $retried.last_checkpoint.completed -ne 1) {throw 'Terminal snapshot lost the checkpoint'}
@@ -243,14 +249,19 @@ try {
         if ((Get-FileHash -LiteralPath $result.path -Algorithm SHA256).Hash -ne $result.sha256) {throw 'Output digest mismatch'}
         $reopen=Invoke-MeshWorkerTest inspect --glb $result.path
         if ($reopen.triangles -ne $result.inspection.triangles -or $reopen.embedded_maps.Count -ne 2) {throw 'Read-back mismatch'}
-        if ($Backend -eq 'native-cuda') {
+        if ($cuda) {
             if (($result.gpu_stages|ConvertTo-Json -Depth 10 -Compress) -cne ($job.gpu_stages|ConvertTo-Json -Depth 10 -Compress)) {
                 throw 'Terminal snapshot lost completed GPU measurements'
             }
             foreach($device in $result.gpu_stages) {
                 & (Join-Path $PSScriptRoot 'Assert-MeshCudaReport.ps1') -Device $device -RequireLimit
             }
-            if (($result.gpu_stages.stage -join ',') -cne 'Structure,Shape512,DecodeCascade,Shape1024,DecodeSurface,Texture,DecodeTexture' -or
+            $expected=if ($Backend -eq 'native-cuda-full') {
+                'Dino,Structure,DecodeStructure,Shape512,DecodeCascade,Shape1024,DecodeSurface,Texture,DecodeTexture'
+            } else {
+                'Structure,Shape512,DecodeCascade,Shape1024,DecodeSurface,Texture,DecodeTexture'
+            }
+            if (($result.gpu_stages.stage -join ',') -cne $expected -or
                 @($result.gpu_stages|Where-Object {$_.peak_reserved_bytes -le 0 -or $_.incremental_reserved_bytes -ne $_.peak_reserved_bytes}).Count) {
                 throw 'Missing native CUDA stage measurements'
             }

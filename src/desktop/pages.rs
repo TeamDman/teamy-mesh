@@ -231,7 +231,12 @@ fn worker(ui: &mut Ui, state: &Snapshot, setup: &Setup, out: &mut Vec<Command>) 
                 ),
             );
             if let Some(variant) = runtime.loaded {
-                ui.label(format!("{} resident", variant.name()));
+                let resource = if runtime.backend == Backend::NativeCudaFull {
+                    "session"
+                } else {
+                    "resident"
+                };
+                ui.label(format!("{} {resource}", variant.name()));
             }
             if ui
                 .add_enabled(!runtime.stopping, egui::Button::new("Stop worker"))
@@ -250,7 +255,7 @@ fn worker(ui: &mut Ui, state: &Snapshot, setup: &Setup, out: &mut Vec<Command>) 
     if let Some(issue) = &setup.native_issue {
         ui.label(muted(format!("Rust worker unavailable · {issue}")));
     } else {
-        ui.label(muted("Rust needs 21 GiB free RAM. Allow several hours on CPU. Experimental CUDA uses Turbo on an RTX 4090 for sampling and sparse decoding. The isolated Python reference requires a running rootless Podman machine."));
+        ui.label(muted("Rust needs 21 GiB free RAM. Allow several hours on CPU. CUDA runs Turbo sampling and sparse decoding on an RTX 4090. Full CUDA adds image encoding and dense decoding. Both export on CPU. The Python reference needs a running rootless Podman machine."));
     }
     ui.label(muted("The GPU check is a snapshot. The worker rechecks game activity, memory and the shared lock before loading. Idle weights release after 90 seconds by default."));
 }
@@ -286,10 +291,26 @@ fn worker_choices(
                 "Start CUDA worker"
             }),
         )
-        .on_hover_text("Start the experimental native CUDA worker with Turbo weights")
+        .on_hover_text("Run Turbo sampling and sparse decoding on CUDA. Keep image encoding and dense decoding on CPU.")
         .clicked()
     {
         out.push(Command::Edit(Action::Start(Backend::NativeCuda)));
+    }
+    if ui
+        .add_enabled(
+            native && can_start,
+            egui::Button::new(if compact {
+                "Full CUDA"
+            } else {
+                "Start full CUDA"
+            }),
+        )
+        .on_hover_text(
+            "Run all nine Turbo neural passes on CUDA, including image encoding. Export on CPU.",
+        )
+        .clicked()
+    {
+        out.push(Command::Edit(Action::Start(Backend::NativeCudaFull)));
     }
     if ui
         .add_enabled(

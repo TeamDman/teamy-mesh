@@ -147,9 +147,9 @@ pub(crate) fn gpu_message(
     cancel: &CancellationScope,
 ) -> Result<String> {
     let worker = client.worker_status()?;
-    let cuda = worker.running && worker.backend == Backend::NativeCuda;
+    let cuda = worker.running && worker.backend.cuda();
     let request = if cuda {
-        Settings::default().for_backend(Backend::NativeCuda)
+        Settings::default().for_backend(worker.backend)
     } else {
         settings.for_backend(Backend::Reference)
     };

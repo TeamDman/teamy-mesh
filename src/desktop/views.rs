@@ -154,6 +154,49 @@ fn tabs_bar(ui: &mut Ui, tabs: Rect, frame: &Frame, cmds: &mut Vec<Command>) {
         .hline(tabs.x_range(), tabs.bottom() - 1., Stroke::new(1., LINE));
 }
 
+fn worker_label(frame: &Frame) -> &'static str {
+    let state = &frame.window.state;
+    if state.worker.stopping && state.worker.running {
+        "Worker busy"
+    } else if state.worker.running {
+        if state.worker.reason.is_some() {
+            if state.worker.backend == Backend::NativeCpu {
+                "CPU deferred"
+            } else {
+                "GPU deferred"
+            }
+        } else if state.worker.active.is_some() {
+            if state.worker.backend == Backend::NativeCudaFull {
+                "Full CUDA job"
+            } else if state.worker.backend.cuda() {
+                "CUDA job"
+            } else if state.worker.backend == Backend::NativeCpu {
+                "CPU busy"
+            } else {
+                "Worker busy"
+            }
+        } else if !state.generation_ready() {
+            "Inspect only"
+        } else if state.worker.backend == Backend::NativeCudaFull {
+            "Full CUDA"
+        } else if state.worker.backend.cuda() {
+            "CUDA worker"
+        } else if state.worker.backend == Backend::NativeCpu {
+            if state.worker.loaded.is_some() {
+                "CPU loaded"
+            } else {
+                "CPU ready"
+            }
+        } else if state.worker.loaded.is_some() {
+            "Model loaded"
+        } else {
+            "Worker ready"
+        }
+    } else {
+        "Worker stopped"
+    }
+}
+
 fn status_bar(ui: &mut Ui, status: Rect, frame: &Frame, narrow: bool) {
     let state = &frame.window.state;
     let tab = state.studio.current();
@@ -195,41 +238,7 @@ fn status_bar(ui: &mut Ui, status: Rect, frame: &Frame, narrow: bool) {
     } else {
         "Drag to orbit    Scroll to zoom".to_owned()
     };
-    let backend = if state.worker.stopping && state.worker.running {
-        "Worker busy"
-    } else if state.worker.running {
-        if state.worker.reason.is_some() {
-            if state.worker.backend == Backend::NativeCpu {
-                "CPU deferred"
-            } else {
-                "GPU deferred"
-            }
-        } else if state.worker.active.is_some() {
-            if state.worker.backend == Backend::NativeCuda {
-                "CUDA job"
-            } else if state.worker.backend == Backend::NativeCpu {
-                "CPU busy"
-            } else {
-                "Worker busy"
-            }
-        } else if !state.generation_ready() {
-            "Inspect only"
-        } else if state.worker.backend == Backend::NativeCuda {
-            "CUDA worker"
-        } else if state.worker.backend == Backend::NativeCpu {
-            if state.worker.loaded.is_some() {
-                "CPU loaded"
-            } else {
-                "CPU ready"
-            }
-        } else if state.worker.loaded.is_some() {
-            "Model loaded"
-        } else {
-            "Worker ready"
-        }
-    } else {
-        "Worker stopped"
-    };
+    let backend = worker_label(frame);
     let color = if state.worker.running { MINT } else { MUTED };
     ui.painter()
         .circle_filled(status.left_center() + Vec2::new(15., 0.), 3.5, color);
