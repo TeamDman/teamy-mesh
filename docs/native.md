@@ -149,6 +149,8 @@ A retry recomputes image conditioning and dependent decoder inputs. It validates
 
 [Compare complete or individual stages](qualification.md#isolating-differences-from-the-production-reference) from the pinned synthetic caddy. A dedicated `model trace` session uses the normal host lease, admission gates, guarded reference and cancellation. The SDK identifies all eight tensors by an ordered manifest. `model compare-trace` validates the stored payloads and the checkpoint lineage without starting the model. A missing or nonfinite value is an error. The comparison reports measurements and grid overlap without declaring a tolerance from one prediction.
 
+Use `model compare-trace --reference <capture> --conditioning <features.f32>` to [measure DINOv3 differences](qualification.md#conditioning-before-and-after-rounding) before and after bfloat16 conversion. This read-only calculation can use saved encoder output from either native device.
+
 For a [layer comparison](qualification.md#structure-operator-observations), opt into `model trace --operators` or `Client::trace_caddy_diagnostic` with observations enabled. The additional packet records a sample of the image branch on each structure step. The eighth packet still ends a standard capture. In a dedicated CUDA shell pass the complete capture directory to `model sample --operators` and use the matching conditioning. The stand-alone pass requires an uninterrupted seed 42 Turbo structure schedule. A regular worker never enables this diagnostic. Only the comparison metrics belong in shared reports. Keep captured activations, the input and licensed weights local.
 
 ## Isolated Python reference

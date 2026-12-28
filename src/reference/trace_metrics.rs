@@ -21,7 +21,7 @@ pub struct TraceMetrics {
     pub peak_offsets: Option<[usize; 2]>,
 }
 #[derive(Default)]
-struct Moments {
+pub(super) struct Moments {
     n: u32,
     equal: u32,
     xx: f64,
@@ -33,7 +33,7 @@ struct Moments {
     location: Option<[usize; 2]>,
 }
 impl Moments {
-    fn sample(&mut self, a: f64, b: f64, indices: [usize; 2]) {
+    pub(super) fn sample(&mut self, a: f64, b: f64, indices: [usize; 2]) {
         let d = (a - b).abs();
         self.n += 1;
         self.equal += u32::from(d == 0.);
@@ -47,7 +47,7 @@ impl Moments {
             self.location = Some(indices);
         }
     }
-    fn finish(self, name: &str) -> Result<TraceMetrics> {
+    pub(super) fn finish(self, name: &str) -> Result<TraceMetrics> {
         ensure!(self.n > 0, "No common samples at {name}");
         let count = f64::from(self.n);
         let norm = (self.xx * self.yy).sqrt();

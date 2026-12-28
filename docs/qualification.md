@@ -361,6 +361,8 @@ A capture is complete only after the final `trace.json` manifest appears. It rec
 
 The first instrumented prediction used the original Turbo Hybrid preset at seed 42. The result had 20,000 triangles, two embedded 1024 × 1024 maps, one connected component and no topology flags. Its private peak reserve was 16,140 MiB. Relative to the archived reference, front, side and rear IoU were 0.9994336, 0.9995791 and 0.9996114. Mean absolute RGB errors were 1.081498, 0.818738 and 0.809995 on the 0–255 scale.
 
+The seven-pass native CUDA worker used the CPU image encoder and dense structure decoder. The following table compares that worker with the production capture.
+
 | Terminal output | Compared values | RMS difference vs native CUDA | Peak difference | Cosine similarity |
 | --- | ---: | ---: | ---: | ---: |
 | DINOv3 512 | 1,053,696 | 0.000001986 | 0.00005245 | > 0.99999999 |
@@ -372,6 +374,31 @@ The first instrumented prediction used the original Turbo Hybrid preset at seed 
 | Texture | 423,712 | 0.544488 | 6.75119 | 0.839104 |
 
 The first substantial difference appeared during structure sampling. At 32³ the isolated reference had 3,280 occupied cells, including all 3,269 native cells. The first different XYZ coordinate was (6, 12, 25). At 64³ they shared 13,241 cells out of a union of 13,650. The reference contained 13,469 and the native job contained 13,422. The first different coordinate was (10, 27, 7). Native CPU gave the same mask counts. The sparse comparisons align corresponding occupied cells in XYZ order independently for each channel. Different masks change noise assignment and conditioning downstream. These later comparisons cannot identify a specific kernel as the source of a discrepancy.
+
+### Conditioning before and after rounding
+
+Compare the DINOv3 outputs separately from sampling. Use the retained worker output and the CUDA encoder result from the earlier pass. No model is loaded. Each file must contain an entire 512 or 1024 input at float32 precision.
+
+```powershell
+foreach ($folder in $probes, ".scratch/cuda-dense-$dense/encode") {
+    foreach ($side in 512,1024) {
+        & $mesh --output-format json model compare-trace --reference $ref --conditioning "$folder/conditioning-$side.f32"
+    }
+}
+```
+
+The SDK method `TraceConditionComparison::measure` reports the raw comparison and a second comparison with each input rounded to bfloat16, ties to even, then widened. A different patch or prefix token has at least one changed component out of 1,024. The five prefix tokens comprise the class token and four register tokens. Float files and worker settings stay unchanged.
+
+The rounding routine matched the CPU LibTorch 2.11 conversion for 326,400 inputs, including signed subnormals, midpoint ties and cases that overflow bfloat16. The comparison rejects nonfinite values and overflow. An identity control reported zero differences and a structure latent was rejected as a conditioning input.
+
+| Native DINOv3 | Raw RMS difference | Raw peak | Different components after rounding | Changed prefix tokens | Changed patches | RMS after rounding | Peak after rounding |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| CPU 512 | 1.986e-6 | 5.245e-5 | 4,058 of 1,053,696 | 5 of 5 | 989 of 1,024 | 8.175e-5 | 0.0625 |
+| CUDA 512 | 3.909e-7 | 9.060e-6 | 1,064 of 1,053,696 | 3 of 5 | 666 of 1,024 | 2.413e-5 | 0.0078125 |
+| CPU 1024 | 2.454e-6 | 1.979e-4 | 17,824 of 4,199,424 | 4 of 5 | 3,991 of 4,096 | 6.353e-5 | 0.015625 |
+| CUDA 1024 | 5.338e-7 | 2.003e-5 | 5,001 of 4,199,424 | 2 of 5 | 2,854 of 4,096 | 2.769e-5 | 0.015625 |
+
+The native CUDA encoder was closer to the isolated reference at both sizes on this input. Most components round to the same value, yet at least one component still differs in many patches. Controlled sampler tests use the exact captured conditioning to isolate the sampler from those differences.
 
 ### Native decoding of the reference latents
 

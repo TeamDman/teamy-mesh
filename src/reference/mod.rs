@@ -8,6 +8,8 @@ pub(crate) use operator_matrix::Operators;
 #[cfg(feature = "native-encoder")]
 pub(crate) use operator_matrix::SAMPLES as OPERATOR_SAMPLES;
 mod trace_comparison;
+mod trace_condition_comparison;
+pub use trace_condition_comparison::TraceConditionComparison;
 mod trace_metrics;
 pub use grid_overlap::GridOverlap;
 pub use trace_comparison::TraceComparison;
