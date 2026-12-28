@@ -96,15 +96,15 @@ Each native pass has a measured private allocator peak and a hard cap derived fr
 
 | `model admission --native-stage` | Measured peak MiB | Allocator cap MiB | Cold free MiB before additional reservations |
 | --- | ---: | ---: | ---: |
-| `dino` | 1,614 | 2,304 | 6,046 |
+| `dino` | 1,618 | 2,304 | 6,046 |
 | `structure` | 2,890 | 4,096 | 7,838 |
 | `decode-structure` | 580 | 1,024 | 4,766 |
-| `shape512` | 2,900 | 4,096 | 7,838 |
+| `shape512` | 2,906 | 4,096 | 7,838 |
 | `decode-cascade` | 1,578 | 2,304 | 6,046 |
 | `shape1024` | 3,704 | 5,120 | 8,862 |
 | `decode-surface` | 3,138 | 4,352 | 8,094 |
 | `texture` | 3,700 | 5,120 | 8,862 |
-| `decode-texture` | 3,132 | 4,352 | 8,094 |
+| `decode-texture` | 3,134 | 4,352 | 8,094 |
 | `pipeline` | 3,704 | 5,120 | 8,862 |
 
 The [measurements](qualification.md#measured-cuda-passes) include standalone and complete worker passes. Use `model admission --native-stage pipeline` to inspect the cold estimate for a native job. This command does not reserve a device. Each pass uses its own budget at execution. The isolated Turbo Hybrid reference still requires 20,294 MiB before pending reservations. With 10,645 MiB free and none pending, an otherwise idle RTX 4090 can admit the native pipeline and lacks 9,649 MiB for the reference. An active game or a held inference lock defers either path. Resident apps count against free memory independently of game detection.

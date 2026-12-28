@@ -197,6 +197,33 @@ The 12-step Turbo structure check used the same seed 42 and DINOv3 features as t
 
 All four 512 shape comparisons passed on the same job. Across 418,432 values the largest per-step RMSE was 8.455e-7 and maximum absolute error was 0.00001663. The four reference steps took 9.96 minutes combined.
 
+### Locating trajectory differences
+
+The offline Rust command `model compare-flow` and `sdk::FlowComparison::measure` read an entire controlled stage or a requested prefix. Pass the directory with the original numbered `.bin` packets and the native directory with paired `.json` and `.f32` files. The command verifies the pinned Turbo recipe, dtype, conditioning, weights, stage, device, masks, digests, every sigma and guidance value, and the predecessor chain of the reference. Sparse stages require the original occupancy file to map a row back to XYZ. The dense stage uses an implicit 16³ grid. For the second example, set `$flows` to the saved standalone CUDA flow ID from the next section. No model or container is needed to inspect a completed trajectory.
+
+```powershell
+$mesh = .\scripts\Get-MeshDebugBinary.ps1
+$probes = ".scratch/native-worker-$case/probes"
+$ref = ".scratch/caddy-schedule-$schedule/shape1024"
+$mask = "$probes/decode-Cascade/occupancy-64.u8"
+& $mesh --output-format json model compare-flow --reference $ref --native "$probes/flow-Shape1024" --occupancy $mask
+& $mesh --output-format json model compare-flow --reference $ref --native ".scratch/cuda-flow-$flows/shape1024" --occupancy $mask --through 3
+```
+
+The exit code reports whether the comparison could be made. Require both `complete` and `passed` for acceptance. `--through 3` inspects the first three steps and returns `complete: false` for a four-step network. Each row includes the reference duration, error statistics, count of components and distinct cells over 0.0005, first and last such cells in mask order and both values at the absolute peak. Coordinates, channels and tokens are zero based.
+
+### Fine shape results
+
+All four 1024-shape reference packets were retained across restarts. They total 100.90 minutes of isolated CPU sampling, 429,504 float32 values per step. Each native device passed the first three steps. Both **failed** the fourth step's original 0.0005 absolute limit. The schedule matched and both fourth-step RMS differences remained below 0.00002.
+
+| Comparison at step 4 | RMS difference | Maximum difference | Components over 0.0005 |
+| --- | ---: | ---: | ---: |
+| Native CPU vs isolated CPU | 6.707e-6 | 0.001014650 | 11 |
+| Native CUDA vs isolated CPU | 9.937e-6 | 0.001592338 | 34 |
+| Native CUDA vs native CPU | 4.970e-6 | 0.000577688 | 2 |
+
+The Rust and PowerShell readers agreed on every digest, numerical verdict and measured peak across these 40 step comparisons, including both failures. The CPU outliers involved two cells, (13, 42, 27) and (13, 42, 28). CUDA outliers spanned five consecutive cells from (13, 42, 26) to (13, 42, 30). The peak in all three comparisons was channel 8, token 1513 at (13, 42, 28). The isolated CPU value was −0.98001838, native CPU −0.98103303 and native CUDA −0.98161072. No tolerance was changed.
+
 ## Native CUDA comparisons
 
 Use the native worker build with the cu128 LibTorch distribution and local CUDA headers. Use a dedicated shell. The tests use the synthetic tea caddy and the isolated CPU packets from the preceding procedures. They verify the source, weights, settings and reference identities. Set `$case` to the retained native CPU worker run, `$tokens` to a conditioning comparison, `$grid` to the matching caddy structure comparison, `$detail` to the caddy decoder comparison and `$schedule` to the caddy schedule run. The commands never start a VM.
@@ -289,7 +316,36 @@ A second full native CUDA run used the [per-stage caps](native.md) in `9bdee16`.
 
 All 32 terminal step files, both conditioning tensors, both grids, subdivision flags, triangle indices, vertices, materials and the 20,000-triangle GLB matched the first native CUDA job byte for byte. `model compare` matched 3,458,722 cells and all 3,464,822 oriented triangle pairs. It measured zero position and material error. Reusing the decoded result for 8,000 triangles took 29.055 worker seconds and passed read-back and topology checks. The private owner released its cached result and retired.
 
-Standalone capped checks also passed for DINOv3 (1,614 MiB under 2,304 MiB), dense decode (580 MiB under 1,024 MiB) and all three sparse fixture decoders. The DINOv3 budget uses this larger observation. It leaves the rounded cap unchanged. These checks establish repeatability for this configuration and fixture. New sources may exceed a cap and stop with a capacity error.
+Standalone capped checks also passed for DINOv3 (1,614 MiB under 2,304 MiB), dense decode (580 MiB under 1,024 MiB) and all three sparse fixture decoders. The later nine-stage test recorded a slightly larger DINOv3 value without changing the rounded cap. These checks establish repeatability for this configuration and fixture. New sources may exceed a cap and stop with a capacity error.
+
+### Nine-stage native CUDA worker
+
+The headless studio used `native-cuda-full` from `ff40df8` with the original synthetic caddy, Turbo seed 42 and the Iterate preset. Use separate IDs in a dedicated shell. The first run deliberately cancels and restarts the worker. The second generates a GLB and requests a smaller export from the same worker.
+
+```powershell
+.\scripts\Test-NativeWorker.ps1 -Backend native-cuda-full -Mode Resume -Run nineResume
+.\scripts\Test-NativeWorker.ps1 -Backend native-cuda-full -Mode Complete -Run nineFull -KeepProbeOutputs
+```
+
+The cancellation test retained the first complete CUDA structure step. The second worker had a different generation ID. It resumed at step 2 of 12 with 570 blocks remaining, acknowledged another cancellation and produced no GLB. The full test used separate private state. Before startup, three board checks reported 21,541, 21,537 and 21,537 MiB free. No pending allocations were reported. Each stage individually rechecked the common guard.
+
+| GPU stage | Measured seconds | Reserved MiB | Allocator cap MiB | Lowest sampled uncommitted MiB |
+| --- | ---: | ---: | ---: | ---: |
+| DINOv3 | 7.387 | 1,618 | 2,304 | 19,517 |
+| Structure flow | 38.540 | 2,872 | 4,096 | 18,254 |
+| Dense decode | 5.162 | 580 | 1,024 | 20,576 |
+| 512 shape flow | 16.890 | 2,906 | 4,096 | 18,233 |
+| Cascade | 7.936 | 1,572 | 2,304 | 19,578 |
+| 1024 shape flow | 55.348 | 3,686 | 5,120 | 17,375 |
+| Surface decode | 36.437 | 3,138 | 4,352 | 17,992 |
+| Texture flow | 140.594 | 3,680 | 5,120 | 17,356 |
+| Material decode | 35.392 | 3,134 | 4,352 | 18,012 |
+
+The nine device passes recorded 172 board samples. Peak observations for DINOv3, 512 shape and material decoding increased slightly, leaving their rounded caps unchanged. CPU export took 41.662 seconds. The complete job took 385.626 seconds, including 385.537 seconds of worker time. These single development runs include file verification and process overhead and do not establish a stable speedup. The 8,000-triangle revision with 512-pixel maps took 30.157 seconds and reused the decoded pair without another GPU pass. Idle release and worker retirement both passed.
+
+The generated 2,669,436-byte GLB has SHA-256 `28a6af501ee9dc6368228f7630ccb04b2cd70bf27916259d060eedf318f1a08e`. It contained 20,000 triangles, 10,002 welded vertices, one connected component, Euler characteristic 2, no topology flags and two 1024-pixel maps. An independent Rust export from the retained pair took 35.869 seconds and produced exactly the same bytes. Against the archived Turbo Hybrid prediction, front, side and rear silhouette IoU were 0.9944805, 0.9939828 and 0.9955731. The corresponding RGB errors were 22.404365, 13.910921 and 16.682533 on the 0–255 scale. The front emblem still smears along its right edge.
+
+Relative to the seven-pass worker, both occupancy grids matched exactly. Later decoder output differed. The final subdivision level had eight different bits. Among 3,458,715 common leaves, 62 of 10,376,145 position components exceeded 0.00002. All 20,752,290 material components met 0.003. The two meshes shared 3,464,764 oriented triangle pairs. The strict comparison failed.
 
 ### CPU and CUDA worker outputs
 
@@ -475,3 +531,7 @@ The reference sends one extra 371,160-byte packet after the normal eight tensors
 The isolated CPU fixture used 30 small, randomly initialized blocks with eight spatial tokens each. It recorded all 90 rows, selected the image in slot 1 of a two-item batch and slot 0 in a single-item batch, preserved every tested output exactly, and restored the original function after a deliberately incomplete capture. An earlier eight-part production trace continued to pass all four sampler and six grid checks. Requiring operator observations on that trace failed as expected.
 
 These probes synchronize host and device work. Exclude their timings from performance comparisons. Equality of observed components alone cannot establish equality of a hidden tensor or a generated asset.
+
+The full production capture subsequently recorded all 90 rows and the exact same eight terminal tensors as the first capture without operator hooks. The GLB digest differed. The operator packet contained bfloat16 observations widened on CPU, with the image in slot 1 of a two-branch batch on steps 1 through 9 and slot 0 of a single branch on steps 10 through 12. The maximum measured allocator reserve was 16,140 MiB. Each standalone native control reproduced the terminal RMS and peak differences in the earlier precision table.
+
+On the first step, native bfloat16 matched the 1,024 sampled components of the conditioning, input tokens and first projection. The first observed mismatch involved four samples of one component in the 256-value timestep frequency vector. Their peak difference was 0.0000076294. The sampled clock and modulation matched, followed by one different component at the first attention input, 146 at the joint QKV projection and 586 at the output velocity. Unsampled values can differ earlier. The float32 control differed already at the rounded model inputs.

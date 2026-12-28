@@ -1,3 +1,7 @@
+mod flow_comparison;
+pub use flow_comparison::FlowComparison;
+pub use flow_comparison::FlowDifference;
+pub use flow_comparison::FlowStepComparison;
 mod grid_overlap;
 mod native_run;
 mod operator_matrix;

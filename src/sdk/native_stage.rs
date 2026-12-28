@@ -27,15 +27,15 @@ impl NativeStage {
     #[must_use]
     pub const fn peak_mib(self) -> u32 {
         match self {
-            Self::Dino => 1614,
+            Self::Dino => 1618,
             Self::Structure => 2890,
             Self::DecodeStructure => 580,
-            Self::Shape512 => 2900,
+            Self::Shape512 => 2906,
             Self::DecodeCascade => 1578,
             Self::Pipeline | Self::Shape1024 => 3704,
             Self::DecodeSurface => 3138,
             Self::Texture => 3700,
-            Self::DecodeTexture => 3132,
+            Self::DecodeTexture => 3134,
         }
     }
     /// Allow 25% for variation plus 256 MiB, then round up to a 256 MiB block.

@@ -132,15 +132,15 @@ mod tests {
             snapshot.budget(Variant::Turbo, Exporter::Rust, Some(stage), credit, pending)
         };
         for (stage, measured, cap) in [
-            (NativeStage::Dino, 1614, 2304),
+            (NativeStage::Dino, 1618, 2304),
             (NativeStage::Structure, 2890, 4096),
             (NativeStage::DecodeStructure, 580, 1024),
-            (NativeStage::Shape512, 2900, 4096),
+            (NativeStage::Shape512, 2906, 4096),
             (NativeStage::DecodeCascade, 1578, 2304),
             (NativeStage::Shape1024, 3704, 5120),
             (NativeStage::DecodeSurface, 3138, 4352),
             (NativeStage::Texture, 3700, 5120),
-            (NativeStage::DecodeTexture, 3132, 4352),
+            (NativeStage::DecodeTexture, 3134, 4352),
             (NativeStage::Pipeline, 3704, 5120),
         ] {
             let report = inspect(stage, None, 0)?;

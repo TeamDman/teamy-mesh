@@ -10,6 +10,8 @@ pub enum ModelCommand {
     Assemble(super::assemble::ModelAssembleArgs),
     /// Compare sparse outputs with a verified CPU packet or another native pair.
     Compare(super::compare::ModelCompareArgs),
+    /// Audit the native caddy steps against an isolated CPU trajectory.
+    CompareFlow(super::compare_flow::ModelCompareFlowArgs),
     /// Align native caddy tensors and the synthetic isolated reference by cell.
     CompareTrace(super::compare_trace::ModelCompareTraceArgs),
     /// Decode a sparse shape or texture pass on CPU or explicitly on CUDA.

@@ -1,6 +1,7 @@
 pub mod admission;
 pub mod assemble;
 pub mod compare;
+pub mod compare_flow;
 pub mod compare_trace;
 pub mod decode;
 pub mod encode;
