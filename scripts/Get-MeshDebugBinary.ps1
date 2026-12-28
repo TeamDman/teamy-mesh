@@ -2,20 +2,26 @@
 # Use the same target directory Cargo resolved for this checkout. This command
 # builds nothing. The checkout's private cache hint is optional. Use -CargoOnly
 # when selecting the exact binary produced by a build in the caller's shell.
+# -CheckoutOnly requires the private, checkout-specific Cargo cache. Use it
+# when a provider client runs under another workspace's Cargo environment.
 [CmdletBinding()]
 param(
     [ValidateSet('teamy-mesh','teamy-mesh-native','qualify_views')]
     [string]$Name='teamy-mesh',
-    [switch]$CargoOnly
+    [switch]$CargoOnly,
+    [switch]$CheckoutOnly
 )
 $ErrorActionPreference='Stop'
 Set-StrictMode -Version Latest
+if ($CargoOnly -and $CheckoutOnly) {throw 'Choose one of -CargoOnly and -CheckoutOnly'}
 Push-Location -LiteralPath (Split-Path $PSScriptRoot)
 $hint=Join-Path (Split-Path $PSScriptRoot) '.scratch/cargo-target'
 $oldTarget=$env:CARGO_TARGET_DIR
 $oldBuild=$env:CARGO_BUILD_BUILD_DIR
 try {
-    if (!$CargoOnly -and !$oldTarget -and !$oldBuild -and (Test-Path -LiteralPath $hint -PathType Leaf)) {
+    $privateTarget=$CheckoutOnly -or (!$CargoOnly -and !$oldTarget -and !$oldBuild -and (Test-Path -LiteralPath $hint -PathType Leaf))
+    if ($privateTarget) {
+        if (!(Test-Path -LiteralPath $hint -PathType Leaf)) {throw 'No private target recorded for this checkout'}
         if ((Get-Item -LiteralPath $hint -Force).LinkType) {throw 'Invalid private cache hint'}
         $manifest=cargo locate-project --workspace --message-format plain --manifest-path (Join-Path (Split-Path $PSScriptRoot) 'Cargo.toml')
         if ($LASTEXITCODE) {throw 'Unable to identify the checkout'}
@@ -37,8 +43,9 @@ try {
     $metadata = & cargo metadata --format-version 1 --locked --offline --no-deps
     if ($LASTEXITCODE) { throw 'Unable to resolve the Cargo target directory. Supply an executable path explicitly.' }
     $resolved = $metadata | ConvertFrom-Json -Depth 40
-    if (!$CargoOnly -and !$oldTarget -and !$oldBuild -and $env:CARGO_TARGET_DIR -and
-        ($resolved.target_directory -ne $env:CARGO_TARGET_DIR -or ($resolved.PSObject.Properties['build_directory'] -and
+    if ($privateTarget -and
+        ($resolved.workspace_root -ne (Split-Path $manifest -Parent) -or
+         $resolved.target_directory -ne $env:CARGO_TARGET_DIR -or ($resolved.PSObject.Properties['build_directory'] -and
          $resolved.build_directory -ne $env:CARGO_BUILD_BUILD_DIR))) {
         throw 'Resolved target does not match the private cache'
     }
@@ -49,6 +56,13 @@ try {
     if ($Name -eq 'qualify_views') { $folder = Join-Path $folder 'examples' }
     $binary = Join-Path $folder "$Name.exe"
     if (!(Test-Path -LiteralPath $binary -PathType Leaf)) {throw "Build $Name first. Expected $binary"}
+    if ($privateTarget) {
+        foreach ($path in @((Join-Path $target 'debug'), $folder, $binary)) {
+            if ((Get-Item -LiteralPath $path -Force).Attributes -band [IO.FileAttributes]::ReparsePoint) {
+                throw 'Expected an ordinary checkout-owned executable path'
+            }
+        }
+    }
     $binary
 } finally {
     $env:CARGO_TARGET_DIR=$oldTarget

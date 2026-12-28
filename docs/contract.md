@@ -13,6 +13,21 @@ $mesh = .\scripts\Get-MeshDebugBinary.ps1
 & $mesh job submit --help
 ```
 
+### Connecting the development build to Teamy AI
+
+From a sibling Teamy AI checkout, resolve the executable using the private Mesh target assignment. This works with a per-checkout Cargo cache even when the calling shell has its own target. It fails if the assignment is absent, the manifest owner disagrees or the executable path contains a link inside the assigned cache. Resolving the path does not modify the calling shell’s target settings. The following optional configuration commands select the executable for subsequent Teamy AI dispatches. Set `$ai` to the path of your trusted Teamy AI executable first.
+
+```powershell
+$mesh = & ..\teamy-mesh\scripts\Get-MeshDebugBinary.ps1 -CheckoutOnly
+& $mesh --output-format json capabilities
+& $ai config set --provider teamy-mesh --client $mesh
+& $ai config validate --provider teamy-mesh
+```
+
+Choose `teamy-mesh.exe` for provider requests. The selected Mesh worker launches its own native helper as needed. Only configure software you trust. The helper's ownership checks identify a build directory and cannot authenticate the contents of a binary.
+
+### Capability response
+
 An example with an inspection worker running follows.
 
 ```json
