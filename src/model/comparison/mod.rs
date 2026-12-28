@@ -3,9 +3,12 @@
 mod cells;
 mod decode_comparison;
 mod faces;
+mod latent_match;
+pub use latent_match::LatentMatch;
 mod packet;
 mod packet_entry;
 mod packet_header;
 mod sample_error;
+mod saved_pair;
 pub use decode_comparison::DecodeComparison;
 pub use sample_error::SampleError;

@@ -2,6 +2,7 @@
 mod attention;
 mod comparison;
 pub use comparison::DecodeComparison;
+pub use comparison::LatentMatch;
 pub use comparison::SampleError;
 mod dino_storage;
 pub use dino_storage::DinoStorage;

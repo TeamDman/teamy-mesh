@@ -2,6 +2,7 @@ use crate::cli::output::CliOutput;
 use crate::model::DecodeComparison;
 use arbitrary::Arbitrary;
 use eyre::Result;
+use eyre::bail;
 use facet::Facet;
 use figue as args;
 use teamy_cancellation::CancellationScope;
@@ -19,16 +20,36 @@ pub struct ModelCompareArgs {
     pub appearance: String,
     /// Binary detail or fixture packet from the isolated CPU comparison.
     #[facet(args::named)]
-    pub reference: String,
+    pub reference: Option<String>,
+    /// Alternatively, use the saved surface directory of another native run.
+    #[facet(args::named)]
+    pub peer_surface: Option<String>,
+    /// Matching native material directory. Both peers must use the same root grid.
+    #[facet(args::named)]
+    pub peer_appearance: Option<String>,
 }
 
 impl ModelCompareArgs {
     pub(crate) fn invoke(self, cancel: &CancellationScope) -> Result<CliOutput> {
-        Ok(CliOutput::facet(DecodeComparison::read(
-            self.surface.as_ref(),
-            self.appearance.as_ref(),
-            self.reference.as_ref(),
-            cancel,
-        )?))
+        let surface = self.surface.as_ref();
+        let appearance = self.appearance.as_ref();
+        let result = match (self.reference, self.peer_surface, self.peer_appearance) {
+            (Some(packet), None, None) => {
+                DecodeComparison::read(surface, appearance, packet.as_ref(), cancel)?
+            }
+            (None, Some(peer), Some(texture)) => DecodeComparison::peers(
+                surface,
+                appearance,
+                peer.as_ref(),
+                texture.as_ref(),
+                cancel,
+            )?,
+            _ => {
+                bail!(
+                    "Provide either --reference alone or both --peer-surface and --peer-appearance"
+                );
+            }
+        };
+        Ok(CliOutput::facet(result))
     }
 }

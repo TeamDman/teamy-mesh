@@ -7,7 +7,7 @@ use eyre::eyre;
 use teamy_cancellation::CancellationScope;
 
 pub(super) struct Packet<'a> {
-    pub version: String,
+    pub version: Option<String>,
     pub positions: &'a [u8],
     pub faces: &'a [u8],
     pub levels: [&'a [u8]; 4],
@@ -89,7 +89,7 @@ impl<'a> Packet<'a> {
             "Invalid material rows or trailing data"
         );
         Ok(Self {
-            version: meta.version,
+            version: Some(meta.version),
             positions,
             faces,
             levels,

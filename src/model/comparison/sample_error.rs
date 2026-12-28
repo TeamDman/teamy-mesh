@@ -13,6 +13,9 @@ pub struct SampleError {
     pub peak: f64,
     pub above_limit: usize,
     pub absolute_limit: f64,
+    /// Reference row, native row and component of the first maximum.
+    #[facet(default)]
+    pub peak_index: Option<[u32; 3]>,
 }
 
 fn values<const N: usize>(bytes: &[u8], index: usize) -> [f64; N] {
@@ -55,10 +58,22 @@ impl SampleError {
         let mut squares = 0.;
         let mut peak = 0.0_f64;
         let mut above_limit = 0;
+        let mut peak_index = None;
         cells::shared(&cells.reference, &cells.native, cancel, |x, y| {
-            for (a, b) in values::<N>(a, x).into_iter().zip(values::<N>(b, y)) {
+            for (channel, (a, b)) in values::<N>(a, x)
+                .into_iter()
+                .zip(values::<N>(b, y))
+                .enumerate()
+            {
                 let diff = (a - b).abs();
-                peak = peak.max(diff);
+                if diff > peak {
+                    peak = diff;
+                    peak_index = Some([
+                        u32::try_from(x)?,
+                        u32::try_from(y)?,
+                        u32::try_from(channel)?,
+                    ]);
+                }
                 above_limit += usize::from(diff > limit);
                 squares += diff * diff;
             }
@@ -72,6 +87,7 @@ impl SampleError {
             peak,
             above_limit,
             absolute_limit: limit,
+            peak_index,
         })
     }
 }

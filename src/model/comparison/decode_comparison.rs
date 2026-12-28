@@ -1,22 +1,27 @@
 use super::cells::Cells;
 use super::faces;
+use super::latent_match::LatentMatch;
 use super::packet::Packet;
 use super::sample_error::SampleError;
+use super::saved_pair::SavedPair;
 use crate::file_io;
-use crate::model::DecodeReport;
-use crate::model::DecodeTarget;
 use eyre::Result;
 use eyre::ensure;
-use eyre::eyre;
 use facet::Facet;
 use std::path::Path;
 use teamy_cancellation::CancellationScope;
 
-/// Diagnostic comparison of two sparse decodes from identical weights and latents.
+/// Diagnostic comparison of two sparse decodes sharing weights and root masks.
 /// Exact ordinal connectivity and subdivision masks remain mandatory for a pass.
 #[derive(Clone, Debug, Facet, PartialEq)]
 pub struct DecodeComparison {
-    pub torch_version: String,
+    /// Version from the isolated CPU packet. Absent for a native peer.
+    pub torch_version: Option<String>,
+    #[facet(default)]
+    pub matching_latents: LatentMatch,
+    /// Output-only check. A strict pass also requires identical latent inputs.
+    #[facet(default)]
+    pub outputs_match: bool,
     pub reference_cells: usize,
     pub native_cells: usize,
     pub shared_cells: usize,
@@ -46,62 +51,97 @@ impl DecodeComparison {
         reference: &Path,
         cancel: &CancellationScope,
     ) -> Result<Self> {
-        let shape = DecodeReport::receipt(surface, DecodeTarget::Surface, cancel)?;
-        let paint = DecodeReport::receipt(appearance, DecodeTarget::Texture, cancel)?;
-        ensure!(
-            shape.output_cells == paint.output_cells
-                && shape.occupancy_sha256 == paint.occupancy_sha256
-                && shape.guide_sha256 == paint.guide_sha256
-                && shape.files.get("subdivisions.bin") == shape.guide_sha256.as_ref(),
-            "Mismatched decoder guides"
-        );
+        let run = SavedPair::open(surface, appearance, cancel)?;
         let bytes = file_io::read_limited(reference, 256 * 1024 * 1024, cancel)?;
-        let packet = Packet::read(&bytes, &shape, &paint, cancel)?;
-        let guide =
-            file_io::read_limited(&surface.join("subdivisions.bin"), 4 * 1024 * 1024, cancel)?;
+        let packet = Packet::read(&bytes, &run.shape, &run.paint, cancel)?;
+        Self::compare(&run, packet, LatentMatch::Both, cancel)
+    }
+
+    /// Compare two native decoder outputs by their common root cell and
+    /// successive child indices. Changed input latents always fail strict
+    /// comparison, even if the measured outputs happen to agree.
+    ///
+    /// # Errors
+    /// Rejects incompatible weights, grids, receipts, payloads and cancellation.
+    pub fn peers(
+        surface: &Path,
+        appearance: &Path,
+        peer_surface: &Path,
+        peer_appearance: &Path,
+        cancel: &CancellationScope,
+    ) -> Result<Self> {
+        let run = SavedPair::open(surface, appearance, cancel)?;
+        let peer = SavedPair::open(peer_surface, peer_appearance, cancel)?;
         ensure!(
-            shape.guide_sha256.as_ref() == Some(&file_io::digest(&guide, cancel)?),
-            "Guide digest mismatch"
+            run.shape.weights.expected_sha256 == peer.shape.weights.expected_sha256
+                && run.paint.weights.expected_sha256 == peer.paint.weights.expected_sha256
+                && run.shape.occupancy_sha256 == peer.shape.occupancy_sha256
+                && run.levels[0].len() == peer.levels[0].len(),
+            "Cannot align decodes with different weights or occupancy"
         );
-        let levels =
-            DecodeReport::subdivisions(&guide, &shape.occupancy_sha256, packet.levels[0].len())?;
-        let cells = Cells::read(packet.levels, &levels, cancel)?;
-        let native_cells = shape.output_cells;
+        let packet = Packet {
+            version: None,
+            levels: peer.levels.each_ref().map(Vec::as_slice),
+            positions: &peer.positions(cancel)?,
+            materials: &peer.materials(cancel)?,
+            faces: &peer.indices(cancel)?,
+        };
+        Self::compare(
+            &run,
+            packet,
+            match (
+                run.shape.latent_sha256 == peer.shape.latent_sha256,
+                run.paint.latent_sha256 == peer.paint.latent_sha256,
+            ) {
+                (true, true) => LatentMatch::Both,
+                (true, false) => LatentMatch::ShapeOnly,
+                (false, true) => LatentMatch::TextureOnly,
+                (false, false) => LatentMatch::Neither,
+            },
+            cancel,
+        )
+    }
+
+    fn compare(
+        run: &SavedPair<'_>,
+        packet: Packet<'_>,
+        matching_latents: LatentMatch,
+        cancel: &CancellationScope,
+    ) -> Result<Self> {
+        let cells = Cells::read(packet.levels, &run.levels, cancel)?;
+        let native_cells = run.shape.output_cells;
         let reference_cells = cells.reference.len();
         ensure!(
             cells.native.len() == native_cells,
             "Inconsistent final cell count"
         );
-        let native_triangles = shape.triangles.ok_or_else(|| eyre!("No surface faces"))?;
-        ensure!(
-            (1..=DecodeReport::MAX_RAW_TRIANGLES).contains(&native_triangles),
-            "Invalid face count"
-        );
+        let native_triangles = run.triangles;
         let positions = SampleError::compare::<3>(
             &cells,
             packet.positions,
-            &shape.checked_file(surface, "vertices.f32", 12 * native_cells, cancel)?,
+            &run.positions(cancel)?,
             0.00002,
             cancel,
         )?;
         let materials = SampleError::compare::<6>(
             &cells,
             packet.materials,
-            &paint.checked_file(appearance, "materials.f32", 24 * native_cells, cancel)?,
+            &run.materials(cancel)?,
             0.003,
             cancel,
         )?;
-        let indices =
-            shape.checked_file(surface, "triangles.u32", 12 * native_triangles, cancel)?;
+        let indices = run.indices(cancel)?;
         let reference_triangles = packet.faces.len() / 12;
         let matching_pairs = faces::matching(&cells, packet.faces, &indices, cancel)?;
         let identical_indices = packet.faces == indices;
-        let passed = cells.first.is_none()
+        let outputs_match = cells.first.is_none()
             && identical_indices
             && positions.above_limit == 0
             && materials.above_limit == 0;
         Ok(Self {
             torch_version: packet.version,
+            matching_latents,
+            outputs_match,
             reference_cells,
             native_cells,
             shared_cells: cells.shared,
@@ -113,7 +153,7 @@ impl DecodeComparison {
             identical_indices,
             positions,
             materials,
-            passed,
+            passed: outputs_match && matching_latents == LatentMatch::Both,
         })
     }
 }

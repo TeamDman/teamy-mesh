@@ -271,6 +271,22 @@ Across 504 external board readings through worker shutdown, the lowest free read
 
 The complete CUDA job produced SHA-256 `e467aef2538d3fa61cb52ece069a28d287b5f80ef137c72a43d2b13221a09ea0`. An independent replay from the saved decoder directories regenerated the identical GLB in 30.550 seconds. Against the archived Turbo Hybrid views, front, side and rear silhouettes had IoU 0.9944805, 0.9939828 and 0.9955731, respectively. Mean absolute RGB errors were 22.387834, 13.875292 and 16.686141 on a 0–255 scale. As on CPU, the right side of the leaf emblem appears smeared.
 
+### CPU and CUDA worker outputs
+
+Compare the complete caddy runs by passing both sets of decoder folders. Here `$case` is a retained CPU run and `$cuda` a retained native CUDA run. The command also works for two separate native predictions on the same backend if their root masks match.
+
+```powershell
+$a = ".scratch/native-worker-$cuda/probes"
+$b = ".scratch/native-worker-$case/probes"
+& $mesh --output-format json model compare --surface "$a/decode-Surface" --appearance "$a/decode-Texture" --peer-surface "$b/decode-Surface" --peer-appearance "$b/decode-Texture"
+```
+
+The two original runs had identical DINOv3 files and both occupancy grids matched. All 20 saved structure and shape tensors in the CUDA job were byte-identical to their standalone CUDA counterparts. The complete texture pass took its shape input from the CUDA trajectory. The standalone CUDA texture test used the CPU shape input. None of the 12 complete CUDA texture steps matched that standalone trajectory byte for byte.
+
+The CPU and CUDA workers' terminal shape and texture inputs differed. At the final subdivision, ten child decisions differed, starting at CPU parent 136,768, child 7. CPU and CUDA had 3,458,720 and 3,458,722 vertices, respectively, of which 3,458,716 matched by cell. The aligned surfaces shared 3,464,746 oriented triangle pairs. Position RMSE was 1.9895e-7 with a peak of 0.00021285 and 68 components above 0.00002. Material RMSE was 5.1327e-6 with a peak of 0.00904986 and 13 components above 0.003. The comparison **failed**. This measurement includes upstream differences, so it does not isolate the decoder kernels.
+
+The result names the second run as the reference. `matching_latents` is `both`, `shape-only`, `texture-only` or `neither` for the two terminal input digests. `outputs_match` applies the unchanged output checks. `passed` requires both matching inputs and matching outputs. Each error object's optional `peak_index` gives the reference row, native row and component at its first maximum, all zero-based. A comparison between native files has no recorded `torch_version`. With `--reference` the original packet version is reported and identical inputs remain mandatory.
+
 ### Guard and progress checks
 
 The no-load admission matrix reported the expected allocator ceilings for the nine native stages and the complete pipeline. At 21,798 MiB free, all ten queries were eligible. A temporary reservation of 24,564 MiB in a dedicated test profile then made all ten refuse. The Setup capture reported 33,426 MiB required and 11,628 MiB short. DINOv3, dense structure and all three sparse decoder commands refused device startup under that reservation. Unsupported precision modes and stock weights were also refused. The test removed its own pending reservation and the private worker acknowledged shutdown with no model load.
