@@ -13,7 +13,7 @@ pub(super) enum CudaStage {
 impl CudaStage {
     pub(super) fn supported(self, backend: Backend) -> bool {
         match self {
-            Self::Dino | Self::DecodeStructure => backend == Backend::NativeCudaFull,
+            Self::Dino | Self::DecodeStructure => backend.full_cuda(),
             Self::Flow(_) | Self::Decode(_) => backend.cuda(),
         }
     }

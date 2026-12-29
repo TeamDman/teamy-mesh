@@ -1,5 +1,6 @@
 use super::Component;
 use super::MaterialSamples;
+use super::OverlapReport;
 use facet::Facet;
 /// Counts after welding exact positions. UV seams retain their original vertices.
 #[derive(Clone, Debug, Facet, Default, PartialEq)]
@@ -28,9 +29,19 @@ pub struct Inspection {
     pub material: String,
     pub embedded_maps: Vec<String>,
     pub texture_size: [u32; 2],
+    #[facet(default, skip_serializing_if=Option::is_none)]
+    pub overlaps: Option<OverlapReport>,
     pub review: Vec<String>,
 }
 impl Inspection {
+    /// Candidate for corner indexing. Export also verifies the entire file against the native encoder.
+    #[must_use]
+    pub fn supports_indexing(&self) -> bool {
+        self.generator.as_deref() == Some("Teamy Mesh (Rust)")
+            && self.triangles > 0
+            && self.triangles.checked_mul(3) == Some(self.vertices)
+    }
+
     pub(super) fn flag(&mut self) {
         for (name, count) in [
             ("boundary_edges", self.boundary_edges),

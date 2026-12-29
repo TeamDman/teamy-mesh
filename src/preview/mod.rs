@@ -1,11 +1,15 @@
 mod camera;
 mod renderer;
+mod samples;
 mod shading;
+mod texture_filter;
 mod view_comparison;
 mod volume;
 pub use camera::Camera;
 pub use renderer::render;
+pub use samples::Samples;
 pub use shading::Shading;
+pub use texture_filter::TextureFilter;
 pub use view_comparison::ComparisonPreview;
 pub use view_comparison::ViewComparison;
 pub use volume::Volume;

@@ -21,13 +21,22 @@ fn main() -> Result<(), String> {
 }
 
 /// Use the same pinned libraries as torch-sys. Native CUDA also requires
-/// local CUDA headers for its allocator limit. No nvcc or SDK linking.
+/// local CUDA headers for its allocator limit. Only the experimental
+/// warp diagnostics opt into compiling a device image.
 fn configure_accelerator() -> Result<(), String> {
     cargo_instruction(format_args!("rustc-check-cfg=cfg(mesh_cuda_sdk)"));
+    cargo_instruction(format_args!("rustc-check-cfg=cfg(mesh_cuda_warp)"));
     if env::var_os("CARGO_FEATURE_NATIVE_ENCODER").is_none() {
         return Ok(());
     }
     cargo_instruction(format_args!("rerun-if-env-changed=LIBTORCH"));
+    cargo_instruction(format_args!("rerun-if-env-changed=TEAMY_MESH_BUILD_WARP"));
+    let warp = match env::var("TEAMY_MESH_BUILD_WARP").as_deref() {
+        Ok("1") => true,
+        Ok("0") | Err(env::VarError::NotPresent) => false,
+        _ => return Err("TEAMY_MESH_BUILD_WARP accepts only 1 or 0".to_owned()),
+    };
+    let mut enabled = false;
     let libtorch = env::var_os("LIBTORCH").ok_or("Set LIBTORCH. See scripts/Use-MeshTorch.ps1")?;
     let mut build = cc::Build::new();
     build
@@ -51,6 +60,12 @@ fn configure_accelerator() -> Result<(), String> {
             cargo_instruction(format_args!("rustc-cfg=mesh_cuda_sdk"));
             cargo_instruction(format_args!("rustc-link-lib=dylib=c10_cuda"));
             cargo_instruction(format_args!("rustc-link-lib=dylib=torch_cuda"));
+            if warp {
+                compile_warp(&sdk, build.get_compiler().path())?;
+                build.file("src/model/native/warp_driver.cpp");
+                cargo_instruction(format_args!("rustc-cfg=mesh_cuda_warp"));
+                enabled = true;
+            }
         }
         build
             .flag("/std:c++17")
@@ -60,9 +75,49 @@ fn configure_accelerator() -> Result<(), String> {
     } else {
         build.flag("-std=c++17");
     }
+    if warp && !enabled {
+        return Err(
+            "The optional attention kernel needs MSVC, CUDA_PATH and LibTorch 2.11.0+cu128"
+                .to_owned(),
+        );
+    }
     build
         .try_compile("teamy_mesh_accelerator")
         .map_err(|e| e.to_string())
+}
+
+fn compile_warp(sdk: &Path, compiler: &Path) -> Result<(), String> {
+    let source = "src/model/native/warp_attention.cu";
+    let nvcc = sdk.join("bin/nvcc.exe");
+    let folder = PathBuf::from(env::var_os("OUT_DIR").ok_or("Missing OUT_DIR")?);
+    let host = compiler.parent().ok_or("Missing compiler directory")?;
+    cargo_instruction(format_args!("rerun-if-changed={source}"));
+    cargo_instruction(format_args!(
+        "rerun-if-changed=src/model/native/warp_driver.cpp"
+    ));
+    cargo_instruction(format_args!("rerun-if-changed={}", nvcc.display()));
+    if !nvcc.is_file() || !host.is_absolute() || !host.join("cl.exe").is_file() {
+        return Err("Select the installed CUDA compiler and x64 MSVC host compiler".to_owned());
+    }
+    let status = Command::new(nvcc)
+        .args([
+            "--cubin",
+            "--gpu-architecture=sm_89",
+            "--std=c++17",
+            "--compiler-bindir",
+        ])
+        .arg(host)
+        .args(["--threads", "1", "-o"])
+        .arg(folder.join("mesh-attention-sm89.cubin"))
+        .arg(source)
+        .status()
+        .map_err(|err| format!("Compiling the optional attention kernel: {err}"))?;
+    if !status.success() {
+        return Err(format!(
+            "Building the optional sm_89 attention kernel failed with {status}"
+        ));
+    }
+    Ok(())
 }
 
 /// Cargo consumes these stdout instructions before the runtime logger exists.

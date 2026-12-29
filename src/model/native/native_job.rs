@@ -1,7 +1,9 @@
+use super::device_session::DeviceSession;
 use crate::sdk::Progress;
 use crate::sdk::Settings;
 use crate::worker::Reporter;
 use eyre::Result;
+use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::path::Path;
 use std::time::Instant;
@@ -9,6 +11,7 @@ use teamy_cancellation::CancellationScope;
 
 pub(super) struct NativeJob<'a> {
     pub(super) root: &'a Path,
+    pub(super) session: Option<RefCell<Option<DeviceSession>>>,
     pub(super) recovery: Option<&'a Path>,
     pub(super) input_sha256: &'a str,
     pub(super) settings: Settings,

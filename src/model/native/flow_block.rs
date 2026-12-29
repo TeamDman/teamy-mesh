@@ -1,10 +1,9 @@
 use super::Weights;
-use super::attention::attend;
-use super::attention::attend_full;
+use super::coarse_control::POSITIONS;
+use super::flow_attention::FlowAttention;
 use super::operator_probe::Recorder;
 use super::projection::Projection;
 use super::spatial_rotation::SpatialRotation;
-use crate::model::Attention;
 use eyre::Result;
 use eyre::ensure;
 use tch::Tensor;
@@ -16,7 +15,8 @@ pub(super) struct FlowBlock<'a> {
     pub(super) rotation: &'a SpatialRotation,
     pub(super) cancel: &'a CancellationScope,
     pub(super) trace: Recorder<'a>,
-    pub(super) full_attention: bool,
+    pub(super) attention: &'a FlowAttention,
+    pub(super) full_mlp: bool,
 }
 
 const EPSILON: f64 = 1e-6;
@@ -88,11 +88,22 @@ impl FlowBlock<'_> {
         trace.record("mlp-input", &h)?;
         self.cancel.bail_if_cancelled()?;
         let name = format!("{prefix}.mlp.mlp");
-        // Limit expansion to 512 tokens at a time, including for sparse texture passes.
+        // The full-width comparison applies only to the explicit paired
+        // diagnostic. Regular workers use chunks of at most 512 positions.
+        let chunk = if self.full_mlp {
+            let n = h.size3()?.1;
+            ensure!(
+                n == 4096 || (1..=POSITIONS).contains(&n),
+                "Unexpected full MLP control length"
+            );
+            n
+        } else {
+            512
+        };
         let expand = Projection::new(w, &format!("{name}.0"), true, kind)?;
         let contract = Projection::new(w, &format!("{name}.2"), true, kind)?;
         let parts = h
-            .f_split(512, 1)?
+            .f_split(chunk, 1)?
             .into_iter()
             .map(|part| -> Result<Tensor> {
                 self.cancel.bail_if_cancelled()?;
@@ -173,15 +184,7 @@ impl FlowBlock<'_> {
         drop(raw_query);
         drop(raw_key);
         drop(raw_value);
-        let (attended, backend) = if self.full_attention {
-            let (output, backend) = attend_full(&query, &key, &value, self.cancel)?;
-            (output, Some(backend))
-        } else {
-            (
-                attend(Attention::Sdpa, &query, &key, &value, self.cancel)?,
-                None,
-            )
-        };
+        let (attended, backend) = self.attention.apply(&query, &key, &value, self.cancel)?;
         let attended = attended
             .f_transpose(1, 2)?
             .f_reshape([batch, tokens, channels])?;
@@ -255,7 +258,8 @@ mod tests {
                 prefix: "b".into(),
                 rotation: &rotation,
                 trace: Recorder::default(),
-                full_attention: false,
+                attention: &FlowAttention::Chunked,
+                full_mlp: false,
                 cancel: &scope,
             };
             let opts = (Kind::Float, Device::Cpu);

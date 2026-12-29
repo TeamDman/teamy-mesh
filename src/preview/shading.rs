@@ -1,3 +1,4 @@
+use super::texture_filter::LINEAR;
 use crate::asset::add;
 use crate::asset::dot;
 use crate::asset::normalize;
@@ -53,14 +54,7 @@ impl Shading {
                 }
             }
             Self::Studio => {
-                let albedo = rgb.map(|v| {
-                    let x = f32::from(v) / 255.;
-                    if x <= 0.04045 {
-                        x / 12.92
-                    } else {
-                        ((x + 0.055) / 1.055).powf(2.4)
-                    }
-                });
+                let albedo = rgb.map(|v| LINEAR[usize::from(v)]);
                 let rough = (f32::from(packed[1]) * (factors[0] / 255.) as f32).max(0.10);
                 let metal = f32::from(packed[2]) * (factors[1] / 255.) as f32;
                 let ndv = normal[2].clamp(0.01, 1.);

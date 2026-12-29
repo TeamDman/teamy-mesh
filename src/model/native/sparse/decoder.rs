@@ -1,7 +1,11 @@
 use super::super::Weights;
+use super::super::coarse_control;
 use super::super::cuda_mailbox::CudaMailbox;
 use super::super::cuda_pass::CudaPass;
 use super::super::cuda_stage::CudaStage;
+use super::super::stream_control;
+use super::access::Access;
+use super::access::Placement;
 use super::decode_event::DecodeEvent;
 use super::decode_request::DecodeRequest;
 use super::decoded::Decoded;
@@ -10,13 +14,17 @@ use super::grid::Grid;
 use super::guide::Guide;
 use super::inputs::Inputs;
 use super::latent::Latent;
+use super::layer_probe::LayerProbe;
 use super::layers::Layers;
+use super::layers::PAGE;
 use super::state::State;
 use crate::file_io;
 use crate::model::DecodeReport;
 use crate::model::DecodeTarget;
+use crate::model::DecoderBatch;
 use crate::model::Precision;
 use crate::model::Role;
+use crate::reference::DecoderLayers;
 use crate::sdk::Client;
 use crate::sdk::EtaBasis;
 use crate::sdk::Progress;
@@ -25,6 +33,7 @@ use eyre::ensure;
 use std::collections::BTreeMap;
 use std::fmt;
 use std::fs::File;
+use std::path::Path;
 use std::path::absolute;
 use std::sync::Arc;
 use std::time::Instant;
@@ -48,6 +57,21 @@ impl fmt::Debug for SparseDecoder {
             .field("role", &self.weights.report.role)
             .finish_non_exhaustive()
     }
+}
+
+fn check_extent(target: DecodeTarget, cells: usize, mask: &str, paged: bool) -> Result<()> {
+    let cascade = target == DecodeTarget::Cascade;
+    let limit = if cascade { 3269 } else { 13_422 };
+    let pinned = if cascade {
+        cells == 3280 && mask == coarse_control::MASK
+    } else {
+        cells == stream_control::POSITIONS && mask == stream_control::MASK
+    };
+    ensure!(
+        cells > 0 && (cells <= limit || (paged && pinned)),
+        "CUDA decoder exceeds {limit} input cells. Only the pinned synthetic grid is eligible for a larger paged control"
+    );
+    Ok(())
 }
 
 impl SparseDecoder {
@@ -150,24 +174,118 @@ impl SparseDecoder {
         observe: impl FnMut(&Progress),
         cancel: &CancellationScope,
     ) -> Result<DecodeReport> {
+        Self::cuda(client, req, observe, Placement::Device, None, cancel)
+    }
+
+    /// Execute a sparse decoder with host-resident feature grids. The
+    /// original in-core cell bounds still apply to all user inputs.
+    ///
+    /// # Errors
+    /// Requires a standalone request and the normal admission checks.
+    pub fn run_cuda_streamed(
+        client: &Client,
+        req: &DecodeRequest,
+        observe: impl FnMut(&Progress),
+        cancel: &CancellationScope,
+    ) -> Result<DecodeReport> {
+        Self::cuda(client, req, observe, Placement::Paged, None, cancel)
+    }
+
+    /// Evaluate a paged control with a bounded device copy of the current
+    /// input features for each sparse convolution.
+    ///
+    /// # Errors
+    /// Requires the guarded accelerator and a standalone or verified BF16 worker request.
+    pub fn run_cuda_cached(
+        client: &Client,
+        req: &DecodeRequest,
+        observe: impl FnMut(&Progress),
+        cancel: &CancellationScope,
+    ) -> Result<DecodeReport> {
+        Self::cuda(client, req, observe, Placement::Cached, None, cancel)
+    }
+
+    /// Compare complete activations in the paged, cached BF16 decoder
+    /// with the isolated caddy capture on the same input tensors.
+    ///
+    /// # Errors
+    /// Requires a standalone synthetic run and a complete layer reference.
+    pub fn run_cuda_observed(
+        client: &Client,
+        req: &DecodeRequest,
+        reference: &Path,
+        batch: Option<DecoderBatch>,
+        observe: impl FnMut(&Progress),
+        cancel: &CancellationScope,
+    ) -> Result<DecodeReport> {
+        Self::cuda(
+            client,
+            req,
+            observe,
+            Placement::Cached,
+            Some((reference, batch)),
+            cancel,
+        )
+    }
+
+    fn cuda(
+        client: &Client,
+        req: &DecodeRequest,
+        observe: impl FnMut(&Progress),
+        placement: Placement,
+        reference: Option<(&Path, Option<DecoderBatch>)>,
+        cancel: &CancellationScope,
+    ) -> Result<DecodeReport> {
         cancel.bail_if_cancelled()?;
+        let paged = placement != Placement::Device;
         ensure!(
-            req.precision == Precision::F32,
-            "CUDA sparse decoding supports only f32"
+            reference.is_none() || req.precision == Precision::Bf16,
+            "Use the observed activations only with the BF16 decoder"
+        );
+        ensure!(
+            req.precision == Precision::F32 || paged,
+            "CUDA bfloat16 decoder observations require --stream"
         );
         let (owner, mailbox) = CudaMailbox::attach_decoder(client, req)?;
+        ensure!(
+            mailbox.as_ref().is_none_or(|parent| {
+                placement
+                    == if parent.backend.bf16_sampler() {
+                        Placement::Cached
+                    } else {
+                        Placement::Device
+                    }
+            }),
+            "The worker and decoder page settings must agree"
+        );
+        ensure!(
+            reference.is_none() || mailbox.is_none(),
+            "Decoder layer observations are standalone only"
+        );
         let lease = Arc::new(owner);
+        let worker_batch = mailbox
+            .as_ref()
+            .and_then(|p| DecoderBatch::worker(p.backend, req.target));
         CudaMailbox::supervise(mailbox, observe, cancel, |mut observe| {
             let mut inputs = Inputs::prepare(req, cancel)?;
-            let limit = if req.target == DecodeTarget::Cascade {
-                3_269
-            } else {
-                13_422
-            };
-            ensure!(
-                inputs.latent.grid.xyz.len() <= limit,
-                "CUDA decoder exceeds {limit} input cells"
-            );
+            check_extent(
+                req.target,
+                inputs.latent.grid.xyz.len(),
+                &inputs.latent.occupancy_sha256,
+                paged,
+            )?;
+            let batch = reference.and_then(|(_, mode)| mode).or(worker_batch);
+            let comparison = reference
+                .map(|(path, _)| {
+                    DecoderLayers::read(
+                        path,
+                        req.target,
+                        &inputs.latent.occupancy_sha256,
+                        &inputs.latent.sample_sha256,
+                        cancel,
+                    )
+                })
+                .transpose()?;
             let mut pass = CudaPass::start(client, req.target.into(), cancel)?;
             pass.before("sparse decoder parameter read", cancel)?;
             let mut network = Self::load_on(
@@ -180,10 +298,15 @@ impl SparseDecoder {
             )?;
             pass.before("sparse decoder transfer", cancel)?;
             network.weights.move_to_cuda(&mut pass, cancel)?;
-            inputs.latent.features = inputs.latent.features.f_to_device(Device::Cuda(0))?;
+            if !paged {
+                inputs.latent.features = inputs.latent.features.f_to_device(Device::Cuda(0))?;
+            }
             pass.before("sparse decoder evaluation", cancel)?;
+            let mut access = Access::new(&pass, req.target, placement);
+            access.probe = comparison.map(LayerProbe::new);
+            access.batch = batch;
             let (decoded, mut report, start) =
-                network.compute(req, inputs, &mut observe, Some(&pass), cancel)?;
+                network.compute(req, inputs, &mut observe, &access, cancel)?;
             drop(network);
             report.gpu_stage = Some(pass.finish(CudaStage::Decode(req.target).label(), cancel)?);
             Self::save(decoded, report, start, observe, cancel)
@@ -197,7 +320,8 @@ impl SparseDecoder {
         mut observe: impl FnMut(&Progress),
         cancel: &CancellationScope,
     ) -> Result<DecodeReport> {
-        let (decoded, report, start) = self.compute(req, inputs, &mut observe, None, cancel)?;
+        let (decoded, report, start) =
+            self.compute(req, inputs, &mut observe, &Access::default(), cancel)?;
         Self::save(decoded, report, start, observe, cancel)
     }
 
@@ -206,9 +330,10 @@ impl SparseDecoder {
         req: &DecodeRequest,
         inputs: Inputs,
         mut observe: impl FnMut(&Progress),
-        pass: Option<&CudaPass>,
+        access: &Access<'_>,
         cancel: &CancellationScope,
     ) -> Result<(Decoded, DecodeReport, Instant)> {
+        let pass = access.gpu;
         let texture = req.target == DecodeTarget::Texture;
         ensure!(
             texture == (self.weights.report.role == Role::Texture),
@@ -223,6 +348,11 @@ impl SparseDecoder {
             target: req.target,
             precision: req.precision,
             gpu_stage: None,
+            cached_source_bytes: None,
+            batch: access.batch,
+            layers: None,
+            host_page_rows: (pass.is_some() && latent.features.device() == Device::Cpu)
+                .then_some(access.batch.map_or(PAGE, DecoderBatch::row_limit)),
             weights: self.weights.report.clone(),
             occupancy_sha256: latent.occupancy_sha256.clone(),
             latent_sha256: latent.sample_sha256.clone(),
@@ -262,7 +392,9 @@ impl SparseDecoder {
             observe(&report.progress);
             Ok(())
         };
-        let decoded = no_grad(|| self.run(req.target, latent, guide, &mut step, pass, cancel))?;
+        let decoded = no_grad(|| self.run(req.target, latent, guide, &mut step, access, cancel))?;
+        report.cached_source_bytes = access.cached_bytes();
+        report.layers = access.probe.as_ref().map(LayerProbe::report).transpose()?;
         Ok((decoded, report, start))
     }
 
@@ -289,15 +421,18 @@ impl SparseDecoder {
         latent: Latent,
         mut guide: Guide,
         mut step: impl FnMut(DecodeEvent<'_>) -> Result<()>,
-        pass: Option<&CudaPass>,
+        access: &Access<'_>,
         cancel: &CancellationScope,
     ) -> Result<Decoded> {
+        let pass = access.gpu;
         let layers = Layers {
             weights: &self.weights,
-            pass,
+            access,
             cancel,
         };
-        let projected = self.weights.linear(&latent.features, "from_latent", true)?;
+        access.record("", "input", &latent.features, cancel)?;
+        let projected = layers.linear(&latent.features, "from_latent")?;
+        access.record("", "projection", &projected, cancel)?;
         let mut group = State::new(latent.grid, projected, cancel)?;
         step(DecodeEvent::Operation("projection", None))?;
         for (level, count) in BLOCKS.into_iter().enumerate() {
@@ -340,7 +475,15 @@ impl SparseDecoder {
                     &format!("{}³ grid", next.side),
                     Some(next.xyz.len()),
                 ))?;
-                return Self::finish(target, &next, &out.f_to_device(Device::Cpu)?, guide, cancel);
+                let device = if pass.is_some() && out.f_kind()? == Kind::BFloat16 {
+                    Device::Cuda(0)
+                } else {
+                    Device::Cpu
+                };
+                if let Some(gpu) = pass {
+                    gpu.block(cancel)?;
+                }
+                return Self::finish(target, &next, &out.f_to_device(device)?, guide, cancel);
             }
             group = layers.expand(group, &key, next, &picks)?;
             step(DecodeEvent::Operation(
@@ -371,6 +514,7 @@ impl SparseDecoder {
                 .f_mul_scalar(0.5)?
                 .f_add_scalar(0.5)?
                 .f_to_kind(Kind::Float)?
+                .f_to_device(Device::Cpu)?
                 .f_contiguous()?;
             let mut terms = vec![0_f32; materials.numel()];
             materials.f_copy_data(&mut terms, materials.numel())?;
@@ -380,5 +524,32 @@ impl SparseDecoder {
             Dual::from_logits(grid, out, cancel)?,
             guide,
         ))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_the_pinned_grid_can_exceed_the_in_core_extent_on_a_separate_graph() -> Result<()> {
+        for (target, limit, count, hash) in [
+            (DecodeTarget::Cascade, 3269, 3280, coarse_control::MASK),
+            (DecodeTarget::Surface, 13422, 13469, stream_control::MASK),
+            (DecodeTarget::Texture, 13422, 13469, stream_control::MASK),
+        ] {
+            check_extent(target, limit, "user", false)?;
+            check_extent(target, limit, "user", true)?;
+            check_extent(target, count, hash, true)?;
+            for (n, digest, paged) in [
+                (count, hash, false),
+                (count + 1, hash, true),
+                (count, "user", true),
+                (0, hash, true),
+            ] {
+                let _ = check_extent(target, n, digest, paged).expect_err("wrong extent");
+            }
+        }
+        Ok(())
     }
 }

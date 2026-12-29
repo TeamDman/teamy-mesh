@@ -8,6 +8,7 @@ use crate::json::Node;
 use crate::model::Role;
 use crate::model::Schedule;
 use crate::model::Stage;
+use crate::model::StructureEvaluation;
 use crate::sdk::Variant;
 use eyre::Result;
 use eyre::ensure;
@@ -126,12 +127,13 @@ impl Sampling {
             cfg!(target_endian = "little"),
             "Expected a little-endian CPU host"
         );
-        Self::prepare_on(req, None, cancel)
+        Self::prepare_on(req, None, None, cancel)
     }
 
     pub(super) fn prepare_on(
         req: &SampleRequest,
         pass: Option<&super::cuda_pass::CudaPass>,
+        evaluation: Option<StructureEvaluation>,
         cancel: &CancellationScope,
     ) -> Result<Self> {
         cancel.bail_if_cancelled()?;
@@ -171,9 +173,16 @@ impl Sampling {
         let manifest: Value =
             facet_json::from_str(include_str!("../../../reference/weights.json"))?;
         let mut checkpoint = SampleCheckpoint {
-            format: if pass.is_some() { 2 } else { 1 },
+            format: match (pass.is_some(), evaluation.is_some()) {
+                (true, true) => 3,
+                (true, false) => 2,
+                (false, false) => 1,
+                (false, true) => {
+                    eyre::bail!("CUDA controls require a guarded CUDA pass");
+                }
+            },
             cuda: pass.is_some(),
-            evaluation: None,
+            evaluation,
             stage: req.stage,
             variant: req.variant,
             seed: plan.seed,
@@ -199,7 +208,13 @@ impl Sampling {
             checkpoint.completed = after;
             Tensor::f_from_data_size(&bytes, &[1, 32, n], Kind::Float)?
         } else {
-            noise(plan.seed, n, pass)?
+            noise(
+                plan.seed,
+                n,
+                pass,
+                evaluation.is_some_and(StructureEvaluation::fused_normal),
+                cancel,
+            )?
         };
         SampleCheckpoint::preflight(&req.output, checkpoint.completed + 1, last)?;
         cancel.bail_if_cancelled()?;

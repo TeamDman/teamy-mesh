@@ -1,12 +1,15 @@
+mod access;
 mod decode_event;
 mod decode_request;
 mod decoded;
 mod decoder;
 mod dual;
 mod grid;
+mod grid_index;
 mod guide;
 mod inputs;
 mod latent;
+mod layer_probe;
 mod layers;
 mod neighbors;
 mod state;

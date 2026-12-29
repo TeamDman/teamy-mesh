@@ -1,11 +1,15 @@
 use super::Asset;
 use super::ExportPart;
 use crate::file_io;
+use crate::reconstruction::indexed;
 use eyre::Result;
 use facet::Facet;
-use std::io::Cursor;
+use image::ExtendedColorType;
+use image::ImageEncoder;
+use image::codecs::png::PngEncoder;
 use std::path::Path;
 use std::path::PathBuf;
+use teamy_cancellation::CancellableWriter;
 use teamy_cancellation::CancellationScope;
 #[derive(Clone, Debug, Facet)]
 pub struct ExportReceipt {
@@ -17,7 +21,7 @@ pub struct ExportReceipt {
 }
 
 impl ExportReceipt {
-    /// Audit the bytes once and publish that exact GLB or an extracted map.
+    /// Audit and publish the original model, an indexed native copy or a map.
     ///
     /// # Errors
     /// Propagates read, inspection, encoding, cancellation and no-overwrite failures.
@@ -47,15 +51,21 @@ impl ExportReceipt {
         let inspection = asset.inspect(cancel)?;
         let data = match part {
             ExportPart::Model => bytes,
+            ExportPart::Indexed => indexed(asset, &bytes, &inspection, cancel)?,
             ExportPart::BaseColor | ExportPart::MetallicRoughness => {
                 let img = if part == ExportPart::BaseColor {
                     &asset.base
                 } else {
                     &asset.surface
                 };
-                let mut buffer = Cursor::new(Vec::new());
-                img.write_to(&mut buffer, image::ImageFormat::Png)?;
-                buffer.into_inner()
+                let mut buffer = Vec::new();
+                PngEncoder::new(CancellableWriter::new(&mut buffer, cancel)).write_image(
+                    img.as_raw(),
+                    img.width(),
+                    img.height(),
+                    ExtendedColorType::Rgb8,
+                )?;
+                buffer
             }
         };
         let sha256 = file_io::digest(&data, cancel)?;

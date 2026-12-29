@@ -1,4 +1,5 @@
 use super::AssemblyInput;
+use super::geometry_key::GeometryKey;
 use super::material::Material;
 use super::sparse_volume::SparseVolume;
 use super::surface::Surface;
@@ -13,6 +14,7 @@ use std::path::Path;
 use teamy_cancellation::CancellationScope;
 
 pub(super) struct Source {
+    pub(super) key: GeometryKey,
     pub(super) mesh: Surface,
     pub(super) material: Material,
 }
@@ -45,7 +47,11 @@ fn array<const N: usize, T: Copy + Default>(
 impl Source {
     pub(super) fn read(input: &AssemblyInput, cancel: &CancellationScope) -> Result<Self> {
         match input {
-            AssemblyInput::Glb(path) => Self::from_asset(Asset::open(path, cancel)?, cancel),
+            AssemblyInput::Glb(path) => {
+                let bytes = file_io::read(path, cancel)?;
+                let key = GeometryKey::Glb(file_io::digest(&bytes, cancel)?);
+                Self::from_asset(Asset::decode(&bytes, cancel)?, key, cancel)
+            }
             AssemblyInput::Decoded {
                 surface,
                 appearance,
@@ -147,6 +153,7 @@ impl Source {
             }
         }
         Ok(Self {
+            key: GeometryKey::decoded(&geometry)?,
             mesh: Surface { points, faces },
             material: if let Some((mask, levels)) = grid {
                 Material::Volume(SparseVolume::new(&mask, levels, values, cancel)?)
@@ -156,7 +163,7 @@ impl Source {
         })
     }
 
-    fn from_asset(asset: Asset, cancel: &CancellationScope) -> Result<Self> {
+    fn from_asset(asset: Asset, key: GeometryKey, cancel: &CancellationScope) -> Result<Self> {
         ensure!(
             asset.faces.len() <= 8_000_000 && asset.positions.len() <= 8_000_000,
             "Source exceeds reconstruction limits"
@@ -169,6 +176,7 @@ impl Source {
             faces.push([u32::try_from(a)?, u32::try_from(b)?, u32::try_from(c)?]);
         }
         Ok(Self {
+            key,
             mesh: Surface {
                 points: asset.positions,
                 faces,

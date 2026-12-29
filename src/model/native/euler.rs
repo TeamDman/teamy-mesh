@@ -1,3 +1,4 @@
+use super::gaussian;
 use crate::model::EulerStep;
 use eyre::Result;
 use eyre::ensure;
@@ -5,6 +6,7 @@ use std::sync::Mutex;
 use tch::Device;
 use tch::Kind;
 use tch::Tensor;
+use teamy_cancellation::CancellationScope;
 
 /// The isolated native CLI controls the process-wide CPU RNG. Serialize seeding
 /// with the draw. A host that shares `LibTorch`'s RNG must coordinate its use.
@@ -12,6 +14,8 @@ pub(super) fn noise(
     seed: u32,
     tokens: i64,
     pass: Option<&super::cuda_pass::CudaPass>,
+    fused: bool,
+    cancel: &CancellationScope,
 ) -> Result<Tensor> {
     static DRAW: Mutex<()> = Mutex::new(());
     if pass.is_none() {
@@ -19,14 +23,35 @@ pub(super) fn noise(
     }
     // LibTorch exposes a process-global seed. Serialize this seed/draw pair for
     // Mesh callers. Hosts using independent RNG consumers should use the worker.
-    let _guard = DRAW
+    cancel.bail_if_cancelled()?;
+    let guard = DRAW
         .lock()
         .map_err(|e| eyre::eyre!("Failed to lock the sampler random generator: {e}"))?;
     tch::manual_seed(i64::from(seed));
-    Ok(Tensor::f_randn(
-        [1, 32, tokens],
-        (Kind::Float, Device::Cpu),
-    )?)
+    let dimensions = [1, 32, tokens];
+    let options = (Kind::Float, Device::Cpu);
+    if !fused {
+        return Ok(Tensor::f_randn(dimensions, options)?);
+    }
+    let uniform = Tensor::f_rand(dimensions, options)?;
+    drop(guard);
+    let count = uniform.numel();
+    let mut values = vec![0_f32; count];
+    uniform.f_copy_data(&mut values, count)?;
+    gaussian::transform(&mut values, cancel)?;
+    Ok(Tensor::f_from_slice(&values)?.f_view(dimensions)?)
+}
+
+pub(crate) fn noise_bytes(
+    seed: u32,
+    tokens: i64,
+    fused: bool,
+    cancel: &CancellationScope,
+) -> Result<Vec<u8>> {
+    let draw = noise(seed, tokens, None, fused, cancel)?;
+    let mut bytes = vec![0; draw.numel() * 4];
+    draw.f_copy_data_u8(&mut bytes, draw.numel())?;
+    Ok(bytes)
 }
 
 /// Each model predicts velocity. The guidance chain rescales the *denoised* estimate
@@ -38,8 +63,51 @@ pub(super) fn update(
     step: EulerStep,
     rescale: f32,
 ) -> Result<Tensor> {
+    advance(x, positive, negative, step, rescale, None)
+}
+
+/// Reproduce the broadcast sigma and per-sample standard deviation at the
+/// velocity's device. Bring back only the committed float32 sample.
+pub(super) fn update_tensor(
+    x: &Tensor,
+    positive: &Tensor,
+    negative: Option<&Tensor>,
+    step: EulerStep,
+    rescale: f32,
+) -> Result<Tensor> {
+    let device = positive.device();
+    ensure!(
+        x.size3()?.0 == 1
+            && positive.size() == x.size()
+            && positive.f_kind()? == Kind::Float
+            && negative.is_none_or(|v| v.size() == x.size() && v.device() == device),
+        "Expected a single matched velocity batch"
+    );
+    let sigma = Tensor::f_from_slice(&[step.sigma])?
+        .f_view([1, 1, 1])?
+        .f_to_device(device)?;
+    let current = x.f_to_device(device)?;
+    let next = advance(&current, positive, negative, step, rescale, Some(&sigma))?;
+    Ok(next.f_to_device(Device::Cpu)?)
+}
+
+fn advance(
+    x: &Tensor,
+    positive: &Tensor,
+    negative: Option<&Tensor>,
+    step: EulerStep,
+    rescale: f32,
+    broadcast: Option<&Tensor>,
+) -> Result<Tensor> {
     let sigma = f64::from(step.sigma);
-    let denoise = |v: &Tensor| -> Result<Tensor> { Ok(x.f_sub(&v.f_mul_scalar(sigma)?)?) };
+    let denoise = |v: &Tensor| -> Result<Tensor> {
+        let scaled = if let Some(t) = broadcast {
+            v.f_mul(t)?
+        } else {
+            v.f_mul_scalar(sigma)?
+        };
+        Ok(x.f_sub(&scaled)?)
+    };
     let cond = denoise(positive)?;
     let guided = if let Some(velocity) = negative {
         let uncond = denoise(velocity)?;
@@ -53,9 +121,14 @@ pub(super) fn update(
         cond.shallow_clone()
     };
     let predicted = if rescale > 0.0 {
-        let ratio = cond
-            .f_std(true)?
-            .f_div(&guided.f_std(true)?.f_clamp_min(1e-8)?)?;
+        let deviation = |value: &Tensor| {
+            if broadcast.is_some() {
+                value.f_std_dim(&[1_i64, 2][..], true, true)
+            } else {
+                value.f_std(true)
+            }
+        };
+        let ratio = deviation(&cond)?.f_div(&deviation(&guided)?.f_clamp_min(1e-8)?)?;
         let r = f64::from(rescale);
         let blended = guided
             .f_mul(&ratio)?
@@ -65,7 +138,12 @@ pub(super) fn update(
     } else {
         guided
     };
-    let derivative = x.f_sub(&predicted)?.f_div_scalar(sigma)?;
+    let residual = x.f_sub(&predicted)?;
+    let derivative = if let Some(t) = broadcast {
+        residual.f_div(t)?
+    } else {
+        residual.f_div_scalar(sigma)?
+    };
     Ok(x.f_add(&derivative.f_mul_scalar(f64::from(step.next_sigma - step.sigma))?)?)
 }
 
@@ -91,6 +169,10 @@ mod tests {
         assert!(
             update(&x, &cond, Some(&neg), step, 0.7)?.f_allclose(&expected, 1e-6, 1e-6, false)?
         );
+        let batch = |t: &Tensor| t.f_view([1, 2, 2]);
+        let reference = update_tensor(&batch(&x)?, &batch(&cond)?, Some(&batch(&neg)?), step, 0.7)?;
+        assert!(reference.f_allclose(&batch(&expected)?, 1e-6, 1e-6, false)?);
+        let _ = update_tensor(&x, &cond, None, step, 0.7).expect_err("unbatched input");
         let _ = update(&x, &cond, None, step, 0.7).expect_err("missing branch");
         let single = EulerStep {
             guidance: 1.,

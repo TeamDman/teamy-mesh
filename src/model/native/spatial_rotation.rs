@@ -1,3 +1,4 @@
+use crate::model::StructureEvaluation;
 use eyre::Result;
 use eyre::ensure;
 use tch::Device;
@@ -7,6 +8,7 @@ use tch::Tensor;
 /// Adjacent pairs rotate in three equal groups. At head width 128, the final pair
 /// has zero phase. Both sparse coordinates and dense row-major grids use xyz.
 pub(super) struct SpatialRotation {
+    coords: Tensor,
     cos: Tensor,
     sin: Tensor,
 }
@@ -23,15 +25,28 @@ impl SpatialRotation {
     }
 
     pub(super) fn new(coords: &Tensor, width: i64) -> Result<Self> {
+        Self::build(coords, width, Device::Cpu, Device::Cpu)
+    }
+
+    fn build(
+        coords: &Tensor,
+        width: i64,
+        device: Device,
+        frequency_device: Device,
+    ) -> Result<Self> {
         let (tokens, columns) = coords.size2()?;
         ensure!(
             tokens > 0 && columns == 3 && width >= 6 && width % 2 == 0,
             "Invalid spatial grid"
         );
         let bands = width / 6;
-        let powers = Tensor::f_arange(bands, (Kind::Float, Device::Cpu))?.f_div_scalar(bands)?;
-        let frequency = Tensor::f_pow_scalar(10_000.0, &powers)?.f_reciprocal()?;
+        let powers =
+            Tensor::f_arange(bands, (Kind::Float, frequency_device))?.f_div_scalar(bands)?;
+        let frequency = Tensor::f_pow_scalar(10_000.0, &powers)?
+            .f_reciprocal()?
+            .f_to_device(device)?;
         let phase = coords
+            .f_to_device(device)?
             .f_to_kind(Kind::Float)?
             .f_unsqueeze(-1)?
             .f_mul(&frequency)?
@@ -39,16 +54,43 @@ impl SpatialRotation {
             .f_constant_pad_nd([0, width / 2 - bands * 3])?
             .f_reshape([1, tokens, 1, width / 2])?;
         Ok(Self {
+            coords: coords.shallow_clone(),
             cos: phase.f_cos()?,
             sin: phase.f_sin()?,
         })
     }
 
-    pub(super) fn move_to_cuda(&mut self) -> Result<()> {
+    pub(super) fn move_to_cuda(&mut self, control: Option<StructureEvaluation>) -> Result<()> {
+        if let Some(profile) = control.filter(|mode| mode.sparse_phases()) {
+            let device = Device::Cuda(0);
+            let frequency_device = if profile == StructureEvaluation::WarpFrequency {
+                device
+            } else {
+                Device::Cpu
+            };
+            *self = Self::build(
+                &self.coords,
+                self.cos.size4()?.3 * 2,
+                device,
+                frequency_device,
+            )?;
+            return Ok(());
+        }
         self.cos = self.cos.f_to_device(Device::Cuda(0))?;
         self.sin = self.sin.f_to_device(Device::Cuda(0))?;
         Ok(())
     }
+    #[cfg(mesh_cuda_warp)]
+    pub(super) fn page(&self, offset: i64, count: i64) -> Result<Self> {
+        ensure!((1..=8192).contains(&count), "Invalid rotation page");
+        Self::build(
+            &self.coords.f_narrow(0, offset, count)?,
+            128,
+            Device::Cuda(0),
+            Device::Cpu,
+        )
+    }
+
     pub(super) fn rotate(&self, x: &Tensor) -> Result<Tensor> {
         let (batch, tokens, heads, width) = x.size4()?;
         ensure!(

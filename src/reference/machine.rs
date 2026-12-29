@@ -1,5 +1,7 @@
+use super::launch::Launch;
 use super::process::hidden;
 use super::process::probe;
+use super::request::CaptureMode;
 use crate::json::Node;
 use crate::sdk::Configuration;
 use crate::sdk::Variant;
@@ -145,9 +147,12 @@ impl Machine {
         name: &str,
         config: &Configuration,
         variant: Variant,
+        launch: Launch,
         cancel: &CancellationScope,
     ) -> Result<Command> {
-        config.validate(variant)?;
+        if !launch.export_only() {
+            config.validate(variant)?;
+        }
         let driver = self.cuda_dir(cancel)?;
         let mut command = self.command();
         command.args([
@@ -164,7 +169,11 @@ impl Machine {
             "--ulimit=core=0",
             "--pids-limit=256",
             "--cpus=3",
-            "--memory=23g",
+            if launch.export_only() {
+                "--memory=12g"
+            } else {
+                "--memory=23g"
+            },
             "--name",
             name,
             "--device=/dev/dxg",
@@ -189,29 +198,114 @@ impl Machine {
             let path = format!("{driver}/{basename}");
             command.arg(format!("--mount=type=bind,src={path},target={path},ro"));
         }
-        for role in ["shape", "texture", variant.name(), "dino"] {
-            command.arg(mount(&config.selected(role), role)?);
+        if let Launch::Inference(_) = launch {
+            for role in ["shape", "texture", variant.name(), "dino"] {
+                command.arg(mount(&config.selected(role), role)?);
+            }
+        } else {
+            command.args([
+                "--memory-swap=12g",
+                "--timeout=900",
+                "--env=OMP_NUM_THREADS=1",
+                "--env=MKL_NUM_THREADS=1",
+            ]);
         }
-        command.args([
-            "--entrypoint=python",
-            IMAGE,
-            "-u",
-            "-c",
-            concat!(
-                include_str!("../../reference/structure_operators.py"),
-                "\n",
-                include_str!("../../reference/caddy_trace.py"),
-                "\n",
-                include_str!("../../reference/resident.py")
-            ),
-        ]);
+        let program = match launch {
+            Launch::Inference(capture) => worker_program(capture),
+            Launch::ExportOnly { partition } => export_program(partition),
+        };
+        command.args(["--entrypoint=python", IMAGE, "-u", "-c", &program]);
         Ok(command)
     }
+}
+
+fn export_program(partition: bool) -> String {
+    [
+        if partition {
+            include_str!("../../reference/solid_observation.py")
+        } else {
+            ""
+        },
+        include_str!("../../reference/contour_observation.py"),
+        include_str!("../../reference/contour_replay.py"),
+        include_str!("../../reference/resident.py"),
+    ]
+    .join("\n")
+}
+
+/// Keep the Windows argument bounded. A resident worker receives no
+/// observer code and each isolated run gets only the requested hooks.
+fn worker_program(mode: Option<CaptureMode>) -> String {
+    let adapter = include_str!("../../reference/resident.py");
+    let Some(mode) = mode else {
+        return adapter.to_owned();
+    };
+    let hooks = match mode {
+        CaptureMode::Terminal => "",
+        CaptureMode::Contour => include_str!("../../reference/contour_observation.py"),
+        CaptureMode::Decoders => include_str!("../../reference/decoder_observation.py"),
+        CaptureMode::DecoderLayers => include_str!("../../reference/decoder_layers.py"),
+        CaptureMode::Structure | CaptureMode::Sparse | CaptureMode::Steps => {
+            include_str!("../../reference/structure_operators.py")
+        }
+    };
+    [
+        hooks,
+        include_str!("../../reference/caddy_trace.py"),
+        adapter,
+    ]
+    .join("\n")
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn dedicated_programs_keep_unrequested_hooks_out() {
+        let plain = worker_program(None);
+        assert!(!plain.contains("def validate_trace"));
+        assert!(!plain.contains("def replay_contour("));
+        let export = export_program(false);
+        assert!(!export.contains("def solid_observer("));
+        let graph = export_program(true);
+        assert!(graph.contains("def solid_observer(") && graph.len() < 25000);
+        assert!(export.contains("def replay_contour("));
+        assert!(!export.contains("def caddy_capture("));
+        assert!(export.contains(super::super::trace_set::PAYLOAD));
+        assert!(export.len() < 25000);
+        for mode in [
+            CaptureMode::Terminal,
+            CaptureMode::Structure,
+            CaptureMode::Steps,
+            CaptureMode::Sparse,
+            CaptureMode::Decoders,
+            CaptureMode::DecoderLayers,
+            CaptureMode::Contour,
+        ] {
+            let worker = worker_program(Some(mode));
+            assert_eq!(
+                worker.contains("def contour_observer("),
+                mode == CaptureMode::Contour
+            );
+            assert!(worker.contains("def validate_trace"));
+            assert_eq!(
+                worker.contains("def decoder_layers("),
+                mode == CaptureMode::DecoderLayers
+            );
+            assert_eq!(
+                worker.contains("def capture_surface("),
+                mode == CaptureMode::Decoders
+            );
+            assert_eq!(
+                worker.contains("def structure_operators("),
+                matches!(
+                    mode,
+                    CaptureMode::Structure | CaptureMode::Sparse | CaptureMode::Steps
+                )
+            );
+            assert!(worker.len() < 25000);
+        }
+    }
     #[test]
     fn validate_driver_mount() {
         let path = "/usr/lib/wsl/drivers/nvabc_12.inf_amd64_a34d4/libcuda.so.1.1";

@@ -1,0 +1,42 @@
+{
+  "torch": "2.11.0+cu128",
+  "device": "cpu",
+  "input_points_sha256": "f46f4c403e879e12498c76cb260e9d5159130ec5c99d46e33aa7000eaa2d6b78",
+  "input_faces_sha256": "9944adce05e8515b9f6f117bbb51eb53d17bf29bc65ba74f35f87d13e926cdbe",
+  "output_points_sha256": "39940e9cddaba1b191bde2eae779331018b60c433872e216bd95c4943f6fba9d",
+  "output_faces_sha256": "da1d4b8c9891f75e05806a35f21f266c5f1200e959dae4e90e0a1621d1ca0ffe",
+  "points": 96,
+  "faces": 192,
+  "rounds": [
+    {
+      "candidates": 591,
+      "selected": 74,
+      "pairs_sha256": "6a73052c94b8c97702afb726a88986f2b4c12397ae4be579bb5240972a9f8256"
+    },
+    {
+      "candidates": 212,
+      "selected": 44,
+      "pairs_sha256": "18b683e572a96f8c5434ab527106b977264814fd363d72d1f35542cea9632d61"
+    },
+    {
+      "candidates": 71,
+      "selected": 20,
+      "pairs_sha256": "d1eb606b0eee1175ce802e9f1ddf7a56617062fc26f1fb658b51bbf20af216d8"
+    },
+    {
+      "candidates": 19,
+      "selected": 9,
+      "pairs_sha256": "c8328d1d2c5e190df3711e7c2ccd7bf4bacb8ae5cb358208febadb389265d312"
+    },
+    {
+      "candidates": 5,
+      "selected": 2,
+      "pairs_sha256": "f092aa122e6b6205e540d6debba670322469939ffd141ebe845d696c57e8121c"
+    },
+    {
+      "candidates": 310,
+      "selected": 11,
+      "pairs_sha256": "7d3aee8668efa9079ac36bc93eee317668daab3dd76d22fe9871ad970e1c6bba"
+    }
+  ]
+}

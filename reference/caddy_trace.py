@@ -11,7 +11,7 @@ def validate_trace(data, args):
         raise ValueError("Trace requires the original synthetic tea caddy preset")
 
 
-def caddy_capture(operators=False):
+def caddy_capture(operators=False, sparse_operators=False, step_inputs=False, decoders=False, layers=False, contour=False):
     import contextlib
     import hashlib
     import torch
@@ -19,6 +19,11 @@ def caddy_capture(operators=False):
 
     original_call = native.call
     original_sample = native.ksample
+    if int(operators) + int(sparse_operators) + int(decoders) + int(layers) + int(contour) > 1:
+        raise ValueError("Select one diagnostic")
+    surface = []
+    pending = []
+    steps = []
     stages = iter(("structure", "shape512", "shape1024", "texture"))
 
     def emit(name, data, original_dtype):
@@ -55,7 +60,25 @@ def caddy_capture(operators=False):
         emit("occupancy-" + str(side), mask.view(side, side, side), str(coords.dtype))
 
     def call(node, *args, **kwargs):
-        result = original_call(node, *args, **kwargs)
+        hook = contextlib.nullcontext()
+        if layers and node in (native.T2.VaeDecodeShapeTrellis, native.T2.VaeDecodeTextureTrellis):
+            texture = node is native.T2.VaeDecodeTextureTrellis
+            vae = kwargs["vae"].first_stage_model
+            hook = decoder_layers(vae.txt_dec if texture else vae.shape_dec,
+                                  texture, lambda *row: pending.append(row))
+        with hook:
+            result = original_call(node, *args, **kwargs)
+        if contour:
+            observe_node(node, result)
+        if decoders and node is native.T2.VaeDecodeShapeTrellis:
+            if surface or kwargs["samples"].get("model_frame") != "z_up":
+                raise ValueError("Unexpected synthetic shape frame")
+            vertices, faces, _ = native.mesh_items(result[0])[0]
+            surface.append(capture_surface(vertices, faces, result[1]))
+        if decoders and node is native.T2.VaeDecodeTextureTrellis:
+            if len(surface) != 1 or kwargs["samples"].get("model_frame") != "z_up":
+                raise ValueError("Unexpected synthetic material frame")
+            emit_decoders(surface.pop(), result[0], emit)
         if node is native.T2.Trellis2Conditioning:
             positive = result[0][0]
             floating("conditioning-512", positive[0])
@@ -68,18 +91,40 @@ def caddy_capture(operators=False):
 
     def sample(*args, **kwargs):
         name = next(stages)
-        result = original_sample(*args, **kwargs)
+        enabled = sparse_operators and name in ("shape1024", "texture")
+        if enabled:
+            with euler_packets(step_inputs, name, lambda *part: steps.append(part)) as velocities:
+                with structure_operators(True, lambda *packet: pending.append(packet), name, velocities):
+                    result = original_sample(*args, **kwargs)
+        else:
+            result = original_sample(*args, **kwargs)
         floating(name, result["samples"])
         return result
 
+    observe_node = None
+
     @contextlib.contextmanager
     def capture():
+        nonlocal observe_node
         native.call, native.ksample = call, sample
         try:
-            with structure_operators(operators, emit):
+            hook = contour_observer(emit) if contour else contextlib.nullcontext()
+            with (structure_operators(True, emit) if operators else contextlib.nullcontext()), hook as observe_node:
                 yield
                 if next(stages, None) is not None:
                     raise ValueError("Incomplete caddy prediction")
+                if layers:
+                    if [row[0] for row in pending] != ["surface-layers", "texture-layers"]:
+                        raise ValueError("Missing decoder layer observations")
+                    for row in pending:
+                        emit(*row)
+                if sparse_operators:
+                    if [packet[0] for packet in pending] != ["shape1024-operators", "texture-operators"]:
+                        raise ValueError("Missing sparse stage observations")
+                    if len(steps) != (8 if step_inputs else 0):
+                        raise ValueError("Missing Euler measurements")
+                    for packet in pending + steps:
+                        emit(*packet)
         finally:
             native.call, native.ksample = original_call, original_sample
 

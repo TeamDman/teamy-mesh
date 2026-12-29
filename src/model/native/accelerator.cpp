@@ -9,6 +9,27 @@
 #include <c10/cuda/CUDACachingAllocator.h>
 #endif
 
+
+#ifdef MESH_CUDA_SDK
+namespace {
+// A stage owns only its own clamp. Do not exceed the inherited fraction or
+// undo a change made by another allocator user. A changed value is an error.
+struct SessionCap {
+    double inherited = 0;
+    double last = 0;
+    constexpr double next(double previous, double requested) const noexcept {
+        if (last != 0 && previous != last) return 0;
+        const double original = last == 0 ? previous : inherited;
+        return requested < original ? requested : original;
+    }
+};
+static_assert(SessionCap{}.next(0.5, 0.1) == 0.1);
+static_assert(SessionCap{0.5, 0.1}.next(0.1, 0.2) == 0.2);
+static_assert(SessionCap{0.15, 0.1}.next(0.1, 0.2) == 0.15);
+static_assert(SessionCap{0.5, 0.1}.next(0.08, 0.2) == 0);
+}
+#endif
+
 extern "C" int mesh_accelerator(int operation, std::int64_t* stats, std::uint32_t ceiling_mib) noexcept {
     try {
         using namespace at::accelerator;
@@ -35,7 +56,8 @@ extern "C" int mesh_accelerator(int operation, std::int64_t* stats, std::uint32_
 #endif
                 emptyCache();
                 break;
-            case 4: {
+            case 4:
+            case 6: {
 #ifdef MESH_CUDA_SDK
                 namespace allocator = c10::cuda::CUDACachingAllocator;
                 // The environment is a first line of defense. Enforce the
@@ -52,6 +74,24 @@ extern "C" int mesh_accelerator(int operation, std::int64_t* stats, std::uint32_
                 if (!(ceiling > 0.0 && ceiling <= 0.5)) return 7;
                 const auto previous = allocator::getMemoryFraction(gpu);
                 if (!(previous > 0.0 && previous <= 1.0)) return 4;
+                if (operation == 6) {
+                    // A session transition is authorized only on a completely
+                    // empty allocator and for a measured per-stage ceiling.
+                    if (ceiling_mib != 1024 && ceiling_mib != 2304 &&
+                        ceiling_mib != 4096 && ceiling_mib != 4352 && ceiling_mib != 5120) return 8;
+                    const auto snapshot = getDeviceStats(gpu);
+                    constexpr auto all = static_cast<std::size_t>(c10::CachingAllocator::StatType::AGGREGATE);
+                    if (snapshot.allocated_bytes[all].current || snapshot.reserved_bytes[all].current) return 9;
+                    static thread_local SessionCap session;
+                    const double target = session.next(previous, ceiling);
+                    if (!(target > 0 && target <= ceiling)) return 10;
+                    if (previous != target) allocator::setMemoryFraction(target, gpu);
+                    const double actual = allocator::getMemoryFraction(gpu);
+                    if (!(actual > 0 && actual <= target)) return 5;
+                    if (session.last == 0) session.inherited = previous;
+                    session.last = actual;
+                    return 0;
+                }
                 if (previous > ceiling) allocator::setMemoryFraction(ceiling, gpu);
                 const auto limit = allocator::getMemoryFraction(gpu);
                 return limit > 0.0 && limit <= ceiling ? 0 : 5;

@@ -35,7 +35,15 @@ impl TracePart {
     /// independently checks the name against the requested fixed sequence.
     #[must_use]
     pub(super) fn filename(&self) -> String {
-        let extension = if self.name.starts_with("occupancy-") {
+        let extension = if self.name == "cells"
+            || self.name.starts_with("triangle-")
+            || matches!(self.name.as_str(), "contour-corners" | "contour-voxels")
+            || self.name.ends_with("-indices")
+        {
+            "u32"
+        } else if self.name == "tet-sites" {
+            "f64"
+        } else if self.name.starts_with("occupancy-") || self.name.starts_with("guide-") {
             "u8"
         } else {
             "f32"

@@ -13,10 +13,15 @@ pub struct ModelArgs {
 }
 impl ModelArgs {
     pub(crate) fn invoke(self, cancel: &CancellationScope) -> eyre::Result<CliOutput> {
-        #[cfg(all(windows, feature = "native-encoder"))]
+        #[cfg(windows)]
         if matches!(
             &self.command,
-            ModelCommand::Decode(_)
+            ModelCommand::Assemble(_)
+                | ModelCommand::Bake(_)
+                | ModelCommand::CompareBake(_)
+                | ModelCommand::CompareContour(_)
+                | ModelCommand::CudaSession(_)
+                | ModelCommand::Decode(_)
                 | ModelCommand::Encode(_)
                 | ModelCommand::Sample(_)
                 | ModelCommand::Structure(_)
@@ -30,9 +35,13 @@ impl ModelArgs {
         match self.command {
             ModelCommand::Admission(args) => args.invoke(cancel),
             ModelCommand::Assemble(args) => args.invoke(cancel),
+            ModelCommand::Bake(args) => args.invoke(cancel),
             ModelCommand::Compare(args) => args.invoke(cancel),
+            ModelCommand::CompareBake(args) => args.invoke(cancel),
+            ModelCommand::CompareContour(args) => args.invoke(cancel),
             ModelCommand::CompareFlow(args) => args.invoke(cancel),
             ModelCommand::CompareTrace(args) => args.invoke(cancel),
+            ModelCommand::CudaSession(args) => args.invoke(cancel),
             ModelCommand::Decode(args) => args.invoke(cancel),
             ModelCommand::Encode(args) => args.invoke(cancel),
             ModelCommand::Reserve(args) => args.invoke(cancel),
@@ -45,7 +54,7 @@ impl ModelArgs {
     }
 }
 
-#[cfg(all(windows, feature = "native-encoder"))]
+#[cfg(windows)]
 fn guarded(
     cancel: &CancellationScope,
     run: impl FnOnce() -> eyre::Result<CliOutput>,

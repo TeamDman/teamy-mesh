@@ -2,7 +2,7 @@
 # Offline, fixed synthetic probes only. The host never interprets Python.
 [CmdletBinding()]
 param(
-    [Parameter(Mandatory)][ValidateSet('condition','structure','flow','sparse','schedule','interpolation','operators')][string]$Probe,
+    [Parameter(Mandatory)][ValidateSet('condition','structure','flow','sparse','schedule','interpolation','operators','decoder_layers_fixture','postprocess','midpoint','partition','pec')][string]$Probe,
     [Parameter(Mandatory)][ValidatePattern('^[a-zA-Z0-9][a-zA-Z0-9._-]*$')][string]$ReferenceMachine,
     [Parameter(Mandatory)][string]$Root,
     [Parameter(Mandatory)][string]$Folder,
@@ -98,7 +98,7 @@ function Invoke-MeshCpuReference {
     $chainReader=Join-Path $PSScriptRoot 'Read-MeshFlowChain.ps1'
     $options=@()
     $throughStep=$Through
-    $timeout=if ($Probe -in 'schedule','interpolation','operators') {150} else {2400}
+    $timeout=if ($Probe -in 'schedule','interpolation','operators','decoder_layers_fixture','postprocess','midpoint','partition','pec') {150} else {2400}
     if ($Trajectory) {
         $chain=& $chainReader -Stage $Stage -Folder $Folder
         if (!$throughStep) { $throughStep=$chain.Total }
@@ -132,10 +132,33 @@ function Invoke-MeshCpuReference {
     $program = Get-Content -Raw -LiteralPath (Join-Path $PSScriptRoot "../reference/$sourceName.py")
     if ($Probe -eq 'operators') {
         $helper=Get-Content -Raw -LiteralPath (Join-Path $PSScriptRoot '../reference/structure_operators.py')
-        $program=$helper+[char]10+$program
+        $decoding=Get-Content -Raw -LiteralPath (Join-Path $PSScriptRoot '../reference/decoder_observation.py')
+        $program=$decoding+[char]10+$helper+[char]10+$program
+    }
+    if ($Probe -in 'midpoint','pec') {
+        $fixture=Get-Content -LiteralPath (Join-Path $PSScriptRoot '../reference/torus.py') -Raw
+        $program=$fixture+[char]10+$program
+    }
+    if ($Probe -eq 'partition') {
+        $hook=Get-Content -LiteralPath (Join-Path $PSScriptRoot '../reference/solid_observation.py') -Raw
+        $program=$hook+[char]10+$program
+    }
+    if ($Probe -eq 'postprocess') {
+        $hook=Get-Content -LiteralPath (Join-Path $PSScriptRoot '../reference/contour_observation.py') -Raw
+        $program=$hook+[char]10+$program
+    }
+    if ($Probe -eq 'decoder_layers_fixture') {
+        $layers=Get-Content -Raw -LiteralPath (Join-Path $PSScriptRoot '../reference/decoder_layers.py')
+        $framing=Get-Content -Raw -LiteralPath (Join-Path $PSScriptRoot '../reference/caddy_trace.py')
+        $program=$layers+[char]10+$framing+[char]10+$program
     }
     $mapping = switch ($Probe) {
+        'decoder_layers_fixture' { @{} }
         'operators' { @{} }
+        'postprocess' { @{} }
+        'midpoint' { @{} }
+        'partition' { @{} }
+        'pec' { @{} }
         'schedule' { @{} }
         'interpolation' { @{} }
         'condition' { @{ 'licensed-dino/model.safetensors'='/weights/dino.safetensors'; 'caddy-input/input.png'='/opt/input.png' } }
@@ -175,8 +198,8 @@ function Invoke-MeshCpuReference {
             }
         }
     }
-    $processors = if ($Probe -eq 'operators') { '0.5' } else { '1' }
-    $budget = if ($Probe -eq 'operators') { '2g' } elseif ($Probe -in @('flow','sparse')) { '12g' } elseif ($Probe -in 'schedule','interpolation') { '4g' } else { '8g' }
+    $processors = if ($Probe -in 'operators','decoder_layers_fixture','postprocess','midpoint','partition','pec') { '0.5' } else { '1' }
+    $budget = if ($Probe -in 'operators','decoder_layers_fixture','postprocess','midpoint','partition','pec') { '2g' } elseif ($Probe -in @('flow','sparse')) { '12g' } elseif ($Probe -in 'schedule','interpolation') { '4g' } else { '8g' }
     $arguments = @(
         'run', '--rm', '--pull=never', '--network=none', '--http-proxy=false',
         '--read-only', '--cap-drop=all', '--security-opt=no-new-privileges',

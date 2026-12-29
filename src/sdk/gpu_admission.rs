@@ -2,6 +2,7 @@ use super::Client;
 use super::Exporter;
 use super::NativeStage;
 use super::Variant;
+use crate::reference::GpuPass;
 use crate::reference::assess_gpu;
 use eyre::Result;
 use eyre::bail;
@@ -18,11 +19,20 @@ pub struct GpuAdmission {
     /// Present only for a specific native CUDA pass or the full native job.
     #[facet(default)]
     pub native_stage: Option<NativeStage>,
-    /// Measured private allocator peak. Native admission budgets the harder limit below.
+    /// The recorded increase in active allocator bytes during the weight-free
+    /// export stage, rounded up to a whole MiB. Absent for inference estimates.
+    #[facet(default,skip_serializing_if=Option::is_none)]
+    pub export_peak_incremental_mib: Option<u32>,
+    /// Measured private reservation peak. For export replay this is the
+    /// additional reservation observed inside a resident trajectory.
     pub torch_peak_reserved_mib: u32,
-    /// Enforced on the native process before any parameter transfer.
+    /// Enforced on capped processes before any parameter or mesh transfer.
     #[facet(default)]
     pub allocator_ceiling_mib: Option<u32>,
+    /// Native admission charges this full amount, including variation,
+    /// even if the process itself has a tighter upper limit.
+    #[facet(default, skip_serializing_if = Option::is_none)]
+    pub allocator_budget_mib: Option<u32>,
     pub setup_allowance_mib: u32,
     pub non_torch_allowance_mib: u32,
     pub resident_credit_mib: u32,
@@ -38,6 +48,10 @@ pub struct GpuAdmission {
 
 impl GpuAdmission {
     pub(crate) const SAFETY_MIB: u32 = 2048;
+    // Four matched jobs and seven captures, maximum allocated growth in the
+    // Hybrid export interval, rounded up. PyTorch reused an existing pool.
+    pub(crate) const EXPORT_DELTA_MIB: u32 = 1075;
+    pub(crate) const EXPORT_CAP_MIB: u32 = 3072;
     /// Minimum observed device-minus-allocator gap across exporters. The
     /// historical desktop is included. Budget once before CUDA initialization.
     pub(crate) const SETUP_MIB: u32 = 1662;
@@ -94,7 +108,22 @@ impl Client {
         exporter: Exporter,
         cancel: &CancellationScope,
     ) -> Result<GpuAdmission> {
-        assess_gpu(self, variant, exporter, None, cancel)
+        assess_gpu(self, variant, exporter, GpuPass::Reference, cancel)
+    }
+
+    /// Inspect the isolated Hybrid exporter for a fixed synthetic decoder replay.
+    /// This envelope cannot start a model or process arbitrary input.
+    ///
+    /// # Errors
+    /// Propagates driver and reservation errors.
+    pub fn reference_export_admission(&self, cancel: &CancellationScope) -> Result<GpuAdmission> {
+        assess_gpu(
+            self,
+            Variant::Turbo,
+            Exporter::Hybrid,
+            GpuPass::ReferenceExport,
+            cancel,
+        )
     }
 
     /// Read an estimate for one fixed native Turbo pass without initializing the device.
@@ -106,6 +135,12 @@ impl Client {
         stage: NativeStage,
         cancel: &CancellationScope,
     ) -> Result<GpuAdmission> {
-        assess_gpu(self, Variant::Turbo, Exporter::Rust, Some(stage), cancel)
+        assess_gpu(
+            self,
+            Variant::Turbo,
+            Exporter::Rust,
+            GpuPass::Native(stage),
+            cancel,
+        )
     }
 }

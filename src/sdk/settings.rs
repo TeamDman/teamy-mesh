@@ -1,5 +1,10 @@
 use super::Backend;
+use super::Contour;
 use super::Exporter;
+use super::MaterialSampling;
+use super::Postprocess;
+use super::Reduction;
+use super::UvMode;
 use super::Variant;
 use crate::reconstruction::AssemblyRequest;
 use eyre::Result;
@@ -14,6 +19,16 @@ pub struct Settings {
     pub triangles: u32,
     pub texture: u32,
     pub remesh: u32,
+    #[facet(default)]
+    pub postprocess: Postprocess,
+    #[facet(default)]
+    pub contour: Contour,
+    #[facet(default)]
+    pub reduction: Reduction,
+    #[facet(default)]
+    pub material_sampling: MaterialSampling,
+    #[facet(default)]
+    pub uv_mode: UvMode,
     pub resolution: u32,
 }
 impl Default for Settings {
@@ -25,6 +40,11 @@ impl Default for Settings {
             triangles: 20000,
             texture: 1024,
             remesh: 128,
+            postprocess: Postprocess::None,
+            contour: Contour::Tetrahedra,
+            reduction: Reduction::Quadric,
+            material_sampling: MaterialSampling::Vertex,
+            uv_mode: UvMode::Planar,
             resolution: 1024,
         }
     }
@@ -34,10 +54,25 @@ impl Settings {
     #[must_use]
     pub const fn for_backend(mut self, backend: Backend) -> Self {
         match (backend, self.exporter) {
-            (Backend::NativeCpu | Backend::NativeCuda | Backend::NativeCudaFull, _) => {
+            (
+                Backend::NativeCpu
+                | Backend::NativeCuda
+                | Backend::NativeCudaFull
+                | Backend::NativeCudaBf16
+                | Backend::NativeCudaBf16Vae
+                | Backend::NativeCudaSession,
+                _,
+            ) => {
                 self.exporter = Exporter::Rust;
             }
-            (Backend::Reference, Exporter::Rust) => self.exporter = Exporter::Hybrid,
+            (Backend::Reference, Exporter::Rust) => {
+                self.exporter = Exporter::Hybrid;
+                self.postprocess = Postprocess::None;
+                self.contour = Contour::Tetrahedra;
+                self.reduction = Reduction::Quadric;
+                self.material_sampling = MaterialSampling::Vertex;
+                self.uv_mode = UvMode::Planar;
+            }
             _ => {}
         }
         self
@@ -74,6 +109,26 @@ impl Settings {
     /// Reject settings outside the qualified worker interface.
     pub fn validate(self) -> Result<Self> {
         ensure!(
+            self.uv_mode == UvMode::Planar || self.exporter == Exporter::Rust,
+            "Choose --exporter rust for PEC UV charts"
+        );
+        ensure!(
+            self.material_sampling == MaterialSampling::Vertex || self.exporter == Exporter::Rust,
+            "Choose --exporter rust to sample the decoder material volume"
+        );
+        ensure!(
+            self.reduction == Reduction::Quadric || self.exporter == Exporter::Rust,
+            "Choose --exporter rust for midpoint or checked reduction"
+        );
+        ensure!(
+            self.contour == Contour::Tetrahedra || self.exporter == Exporter::Rust,
+            "Choose --exporter rust for dual contouring"
+        );
+        ensure!(
+            self.postprocess == Postprocess::None || self.exporter == Exporter::Rust,
+            "Choose --exporter rust for native component trimming or smoothing"
+        );
+        ensure!(
             self.resolution == 1024,
             "Only the 512 to 1024 cascade is qualified. Set remesh separately"
         );
@@ -106,7 +161,26 @@ mod tests {
         let gpu = Settings::default();
         let cpu = gpu.for_backend(Backend::NativeCpu);
         assert_eq!(cpu.exporter, Exporter::Rust);
-        for backend in [Backend::NativeCuda, Backend::NativeCudaFull] {
+        assert_eq!(cpu.uv_mode, UvMode::Planar);
+        let native = Settings {
+            uv_mode: UvMode::Pec,
+            ..cpu
+        }
+        .validate_for(Backend::NativeCpu)?;
+        assert_eq!(native.for_backend(Backend::Reference), gpu);
+        let _ = Settings {
+            uv_mode: UvMode::Pec,
+            ..gpu
+        }
+        .validate()
+        .expect_err("reference does not accept native UV settings");
+        for backend in [
+            Backend::NativeCuda,
+            Backend::NativeCudaFull,
+            Backend::NativeCudaBf16,
+            Backend::NativeCudaBf16Vae,
+            Backend::NativeCudaSession,
+        ] {
             assert!(backend.generates() && backend.native() && backend.cuda());
             assert_eq!(gpu.for_backend(backend), cpu);
             assert_eq!(cpu.validate_for(backend)?, cpu);

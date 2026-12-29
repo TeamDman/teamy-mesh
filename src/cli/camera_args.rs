@@ -1,5 +1,7 @@
 use crate::preview::Camera;
+use crate::preview::Samples;
 use crate::preview::Shading;
+use crate::preview::TextureFilter;
 use arbitrary::Arbitrary;
 use facet::Facet;
 use figue as args;
@@ -34,12 +36,20 @@ pub struct CameraArgs {
     /// Lighting and material mode. Default studio.
     #[facet(args::named)]
     pub shading: Option<Shading>,
+    /// GLB texture sampling. Defaults to nearest for reproducible inspection.
+    #[facet(args::named)]
+    pub texture_filter: Option<TextureFilter>,
+    /// Samples per pixel. Choose one (default) or four for antialiased edges.
+    #[facet(args::named)]
+    pub samples: Option<Samples>,
 }
 impl CameraArgs {
     pub(crate) fn update(&self, c: Camera) -> eyre::Result<Camera> {
         let c = if self.fit {
             Camera {
                 shading: c.shading,
+                texture_filter: c.texture_filter,
+                samples: c.samples,
                 ..Camera::default()
             }
         } else {
@@ -52,6 +62,8 @@ impl CameraArgs {
             pan_x: self.pan_x.unwrap_or(c.pan_x),
             pan_y: self.pan_y.unwrap_or(c.pan_y),
             shading: self.shading.unwrap_or(c.shading),
+            texture_filter: self.texture_filter.unwrap_or(c.texture_filter),
+            samples: self.samples.unwrap_or(c.samples),
         }
         .validate()
     }

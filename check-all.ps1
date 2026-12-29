@@ -2,9 +2,11 @@
 [CmdletBinding()]
 param(
     [ValidateRange(1,64)] [int]$Jobs = 1,
+    [switch]$GuardActivity,
     [switch]$NativeCpu,
     [switch]$AllFeatures,
     [switch]$Headless,
+    [switch]$TemporaryOutput,
     [switch]$Archive
 )
 $ErrorActionPreference = 'Stop'
@@ -12,6 +14,7 @@ Set-StrictMode -Version Latest
 
 function Invoke-MeshCheck {
     param([string]$Label, [scriptblock]$Action)
+    if ($GuardActivity) { & (Join-Path $PSScriptRoot 'scripts/Assert-MeshTestActivity.ps1') }
     & (Join-Path $PSScriptRoot 'scripts/Assert-MeshTestSpace.ps1')
     Write-Host -ForegroundColor Yellow "Checking $Label"
     & $Action
@@ -39,12 +42,21 @@ try {
         cargo test @common -- --test-threads=1
     }
     if ($Headless -or $Archive) { $exe = & .\scripts\Get-MeshDebugBinary.ps1 -CargoOnly }
-    if ($Headless) { & .\scripts\Test-Windows.ps1 -Executable $exe }
-    if ($Archive) { & .\scripts\Test-Reference.ps1 -Exe $exe }
+    if ($Headless) {
+        if ($GuardActivity) { & .\scripts\Assert-MeshTestActivity.ps1 }
+        & .\scripts\Test-Windows.ps1 -Executable $exe -TemporaryOutput:$TemporaryOutput
+        if ($GuardActivity) { & .\scripts\Assert-MeshTestActivity.ps1 }
+        & .\scripts\Test-Cutout.ps1 -Executable $exe -TemporaryOutput:$TemporaryOutput
+    }
+    if ($Archive) {
+        if ($GuardActivity) { & .\scripts\Assert-MeshTestActivity.ps1 }
+        & .\scripts\Test-Reference.ps1 -Exe $exe
+    }
     if ($NativeCpu -or $AllFeatures) {
         # Limit the LibTorch environment to this child. Inference is separate.
         Invoke-MeshCheck 'native CPU build and unit tests' {
             $nativeArgs = @('-Jobs', "$Jobs")
+            if ($GuardActivity) { $nativeArgs += '-GuardActivity' }
             if ($AllFeatures) { $nativeArgs += '-AllFeatures' }
             & pwsh -NoLogo -NoProfile -NonInteractive -File .\scripts\Test-NativeBuild.ps1 @nativeArgs
         }

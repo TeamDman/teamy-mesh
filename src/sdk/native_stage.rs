@@ -27,8 +27,8 @@ impl NativeStage {
     #[must_use]
     pub const fn peak_mib(self) -> u32 {
         match self {
-            Self::Dino => 1618,
-            Self::Structure => 2956,
+            Self::Dino => 1626,
+            Self::Structure => 3196,
             Self::DecodeStructure => 580,
             Self::Shape512 => 2906,
             Self::DecodeCascade => 1578,
@@ -39,12 +39,24 @@ impl NativeStage {
         }
     }
     /// Allow 25% for variation plus 256 MiB, then round up to a 256 MiB block.
-    /// This exact upper bound is enforced on the live `LibTorch` allocator.
-    /// The independent startup and safety reserves are charged in addition.
+    /// Budget this entire amount in addition to setup and safety reserves.
     #[must_use]
-    pub const fn ceiling_mib(self) -> u32 {
+    pub const fn budget_mib(self) -> u32 {
         let measured = self.peak_mib();
         (measured + measured.div_ceil(4) + 256).div_ceil(256) * 256
+    }
+
+    /// Enforce the existing hard limits on the live allocator. A new maximum
+    /// can increase the required free space without raising any process limit.
+    #[must_use]
+    pub const fn ceiling_mib(self) -> u32 {
+        match self {
+            Self::Dino | Self::DecodeCascade => 2304,
+            Self::Structure | Self::Shape512 => 4096,
+            Self::DecodeStructure => 1024,
+            Self::DecodeSurface | Self::DecodeTexture => 4352,
+            Self::Pipeline | Self::Shape1024 | Self::Texture => 5120,
+        }
     }
 }
 

@@ -11,13 +11,17 @@ use super::theme::MUTED;
 use super::theme::TEXT;
 use super::theme::WARN;
 use super::theme::button;
+use super::theme::count;
 use super::theme::fit;
 use super::theme::label;
 use super::theme::muted;
 use super::theme::primary;
 use super::views::area;
 use crate::preview::Camera;
+use crate::preview::Samples;
 use crate::preview::Shading;
+use crate::preview::TextureFilter;
+use crate::sdk::JobSnapshot;
 use crate::studio::Action;
 use crate::studio::Page;
 use crate::studio::Snapshot;
@@ -122,11 +126,51 @@ fn toolbar(ui: &mut Ui, rect: Rect, camera: Camera, volume: bool) -> Camera {
             for (v, s) in labels {
                 ui.selectable_value(&mut view.shading, v, s);
             }
+            if rect.width() < 595. {
+                ui.separator();
+                ui.label("Samples per pixel");
+                ui.selectable_value(&mut view.samples, Samples::One, "One");
+                ui.selectable_value(&mut view.samples, Samples::Four, "Four · antialias");
+            }
+            if !volume && rect.width() < 508. {
+                ui.separator();
+                ui.label("Texture filter");
+                ui.selectable_value(&mut view.texture_filter, TextureFilter::Nearest, "Nearest");
+                ui.selectable_value(
+                    &mut view.texture_filter,
+                    TextureFilter::Bilinear,
+                    "Bilinear",
+                );
+            }
         });
+    if !volume && rect.width() >= 508. {
+        let active = view.texture_filter == TextureFilter::Bilinear;
+        if button(&mut toolbar, "Bilinear", active)
+            .on_hover_text("Blend the four nearest texture samples in linear light")
+            .clicked()
+        {
+            view.texture_filter = if active {
+                TextureFilter::Nearest
+            } else {
+                TextureFilter::Bilinear
+            };
+        }
+    }
+    if rect.width() >= 595. {
+        let active = view.samples == Samples::Four;
+        if button(&mut toolbar, "4× AA", active)
+            .on_hover_text("Shade four samples per pixel to smooth edges")
+            .clicked()
+        {
+            view.samples = if active { Samples::One } else { Samples::Four };
+        }
+    }
     toolbar.with_layout(Layout::right_to_left(Align::Center), |ui| {
         if button(ui, "Fit", false).clicked() {
             view = Camera {
                 shading: view.shading,
+                texture_filter: view.texture_filter,
+                samples: view.samples,
                 ..Camera::default()
             };
         }
@@ -278,13 +322,21 @@ fn readout(ui: &Ui, rect: Rect, frame: &Frame, camera: Camera) {
             ui,
             bottom,
             Align2::LEFT_CENTER,
-            format!("Occupancy {}³   ·   {} cells", grid.side, grid.occupied),
+            format!(
+                "Occupancy {}³   ·   {} cells",
+                grid.side,
+                count(grid.occupied)
+            ),
             12.,
             MINT,
         );
     } else if let Some(info) = &frame.window.inspection {
         let status = if info.review.is_empty() {
-            "No flags".to_string()
+            if info.overlaps.is_some() {
+                "No flags".to_owned()
+            } else {
+                "Basic pass".to_owned()
+            }
         } else {
             format!("{} warnings", info.review.len())
         };
@@ -303,7 +355,8 @@ fn readout(ui: &Ui, rect: Rect, frame: &Frame, camera: Camera) {
                 Align2::LEFT_CENTER,
                 format!(
                     "{} vertices   ·   {} px maps",
-                    info.vertices, info.texture_size[0]
+                    super::theme::count(info.vertices),
+                    super::theme::count(info.texture_size[0] as usize)
                 ),
                 12.,
                 MUTED,
@@ -342,6 +395,30 @@ fn missing_grid(ui: &Ui, r: Rect) {
         MUTED,
     );
 }
+fn terminal_job(ui: &mut Ui, rect: Rect, job: &JobSnapshot, commands: &mut Vec<Command>) {
+    if let Some(issue) = job.error.as_ref().and_then(|error| error.grid_limit) {
+        super::grid_limit::draw(ui, rect, issue, job.volume.is_some(), commands);
+        return;
+    }
+    let size = Vec2::new(
+        (rect.width() - 32.).min(476.),
+        (rect.height() - 16.).min(144.),
+    );
+    let body = Rect::from_center_size(rect.center(), size);
+    let mut panel = area(ui, "terminal-job", body, false);
+    egui::ScrollArea::vertical().show(&mut panel, |ui| {
+        ui.vertical_centered(|ui| {
+            ui.heading(job.state.name());
+            if !job.stage.eq_ignore_ascii_case(job.state.name()) {
+                ui.colored_label(MINT, &job.stage);
+            }
+            if let Some(error) = &job.error {
+                ui.add(egui::Label::new(muted(&error.message)).wrap());
+            }
+        });
+    });
+}
+
 pub(super) fn draw(
     ui: &mut Ui,
     rect: Rect,
@@ -380,8 +457,7 @@ pub(super) fn draw(
                 view.pan_x += delta.x / r.width().min(r.height());
                 view.pan_y += delta.y / r.width().min(r.height());
             } else if interaction.dragged_by(PointerButton::Primary) {
-                view.yaw = (view.yaw - delta.x * 0.48).rem_euclid(360.);
-                view.pitch = (view.pitch + delta.y * 0.42).clamp(-90., 90.);
+                view.orbit(delta.x, delta.y);
             }
             if interaction.hovered() {
                 let scroll = ui.input(|i| i.smooth_scroll_delta.y);
@@ -390,6 +466,8 @@ pub(super) fn draw(
             if interaction.double_clicked() {
                 view = Camera {
                     shading: view.shading,
+                    texture_filter: view.texture_filter,
+                    samples: view.samples,
                     ..Camera::default()
                 };
             }
@@ -403,36 +481,7 @@ pub(super) fn draw(
     } else if let Some(pending) = job.filter(|j| !j.state.terminal()) {
         job_progress::draw(ui, rect, pending, commands);
     } else if let Some(job) = job {
-        label(
-            ui,
-            r.center() - Vec2::new(0., 20.),
-            Align2::CENTER_CENTER,
-            job.state.name(),
-            22.,
-            TEXT,
-        );
-        label(
-            ui,
-            r.center() + Vec2::new(0., 12.),
-            Align2::CENTER_CENTER,
-            &job.stage,
-            15.,
-            MINT,
-        );
-        if let Some(error) = &job.error {
-            let mut details = area(
-                ui,
-                "job-error",
-                Rect::from_min_max(
-                    r.left_center() + Vec2::new(25., 36.),
-                    r.max - Vec2::new(25., 0.),
-                ),
-                false,
-            );
-            details
-                .add(egui::Label::new(muted(&error.message)).truncate())
-                .on_hover_text(&error.message);
-        }
+        terminal_job(ui, rect, job, commands);
     } else {
         welcome(ui, rect.shrink(8.), images, &frame.window.state, commands);
     }

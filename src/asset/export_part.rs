@@ -9,4 +9,6 @@ pub enum ExportPart {
     Model,
     BaseColor,
     MetallicRoughness,
+    /// Compact native GLB. Preserve UV seams and normal splits.
+    Indexed,
 }

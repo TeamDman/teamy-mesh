@@ -11,6 +11,7 @@ use crate::asset::SourceImage;
 use crate::preview::Camera;
 use crate::sdk::Backend;
 use crate::sdk::Client;
+use crate::sdk::GpuAdmission;
 use crate::sdk::JobId;
 use crate::sdk::JobVolume;
 use crate::sdk::NativeStage;
@@ -61,6 +62,15 @@ impl Client {
             revision.is_none_or(|r| r == studio.revision),
             "Stale session revision. Read the current snapshot first"
         );
+        if let Action::Pair(faces) = &action {
+            // Live windows instead resolve the pair on their displayed mesh
+            // before committing the new revision.
+            studio
+                .current()
+                .open_glb(self, cancel)?
+                .0
+                .overlap_pair(*faces)?;
+        }
         let notice = apply(self, &mut studio, action, cancel)?;
         replace(&self.home.join("studio.json"), &studio)?;
         snapshot(self, studio, notice, cancel)
@@ -147,17 +157,23 @@ pub(crate) fn gpu_message(
     cancel: &CancellationScope,
 ) -> Result<String> {
     let worker = client.worker_status()?;
-    let cuda = worker.running && worker.backend.cuda();
-    let request = if cuda {
-        Settings::default().for_backend(worker.backend)
-    } else {
-        settings.for_backend(Backend::Reference)
-    };
-    let estimate = if cuda {
-        client.native_admission(NativeStage::Pipeline, cancel)?
-    } else {
-        client.gpu_admission(request.variant, request.exporter, cancel)?
-    };
+    if worker.running && worker.backend.cuda() {
+        let native = client.native_admission(NativeStage::Pipeline, cancel)?;
+        return Ok(format!("GPU check · {}", gpu_summary(&native)));
+    }
+    let request = settings.for_backend(Backend::Reference);
+    let reference = client.gpu_admission(request.variant, request.exporter, cancel)?;
+    let message = format!("GPU check · {}", gpu_summary(&reference));
+    if worker.running {
+        return Ok(message);
+    }
+    // The native pipeline is fixed to Turbo. Show both cold-start estimates
+    // before selection without changing the tab or starting a worker.
+    let native = client.native_admission(NativeStage::Pipeline, cancel)?;
+    Ok(format!("{message}\n{}", gpu_summary(&native)))
+}
+
+fn gpu_summary(estimate: &GpuAdmission) -> String {
     let label = if estimate.eligible {
         "Capacity available".to_owned()
     } else if estimate.free_mib < estimate.required_free_mib {
@@ -168,18 +184,23 @@ pub(crate) fn gpu_message(
     } else {
         estimate
             .reason
+            .clone()
             .unwrap_or_else(|| "GPU unavailable".to_owned())
     };
-    let source = if cuda { "CUDA budget · " } else { "" };
-    Ok(format!(
-        "GPU check · {source}{} / {} · {label}\n{} MiB free · {} MiB needed at startup, including {} MiB safety and {} MiB pending",
-        request.variant.name(),
-        request.exporter.name(),
+    let source = if estimate.native_stage.is_some() {
+        "Native CUDA"
+    } else {
+        "Reference"
+    };
+    format!(
+        "{source} · {} / {} · {label}\n{} MiB free · {} MiB needed at startup, including {} MiB safety and {} MiB pending",
+        estimate.variant.name(),
+        estimate.exporter.name(),
         estimate.free_mib,
         estimate.required_free_mib,
         estimate.safety_mib,
         estimate.pending_mib
-    ))
+    )
 }
 
 /// Both the synchronous SDK and the asynchronous Setup controls use this transition.
@@ -195,6 +216,37 @@ pub(crate) fn change_worker(
         client.stop(cancel)?;
         Ok("Worker stopped")
     }
+}
+
+fn select_pair(client: &Client, studio: &mut Studio, faces: [usize; 2]) -> Result<()> {
+    ensure!(faces[0] != faces[1], "Choose two distinct faces");
+    let tab = studio.tab();
+    if tab.resource.glb.is_none() {
+        let job = tab
+            .resource
+            .job
+            .as_ref()
+            .ok_or_else(|| eyre!("Open a GLB first"))?;
+        tab.resource.glb = Some(client.retained_path(&client.result(job)?)?);
+    }
+    tab.pair = Some(faces);
+    tab.navigate(Page::Overlaps);
+    Ok(())
+}
+
+fn select_image(studio: &mut Studio, path: PathBuf, cancel: &CancellationScope) -> Result<()> {
+    let resource = Resource::paths(Some(path), None)?;
+    validate(&resource, cancel)?;
+    if studio.current().resource.job.is_some() {
+        studio.open(resource, false);
+    } else {
+        studio.tab().resource = resource;
+        studio.tab().comparison = None;
+        studio.tab().pair = None;
+        studio.tab().camera = Camera::default();
+    }
+    studio.tab().navigate(Page::Viewport);
+    Ok(())
 }
 
 pub(crate) fn apply(
@@ -230,20 +282,13 @@ pub(crate) fn apply(
         Action::Navigate(page) => studio.tab().navigate(page),
         Action::Back => studio.tab().history(false),
         Action::Forward => studio.tab().history(true),
+        Action::Controls(mode) => studio.tab().controls = mode,
+        Action::Pair(faces) => select_pair(client, studio, faces)?,
+        Action::ClearPair => studio.tab().pair = None,
         Action::Settings(settings) => studio.tab().settings = settings.validate()?,
         Action::Camera(camera) => studio.tab().camera = camera.validate()?,
-        Action::Image(path) => {
-            let resource = Resource::paths(Some(path), None)?;
-            validate(&resource, cancel)?;
-            if studio.current().resource.job.is_some() {
-                studio.open(resource, false);
-            } else {
-                studio.tab().resource = resource;
-                studio.tab().comparison = None;
-                studio.tab().camera = Camera::default();
-            }
-            studio.tab().navigate(Page::Viewport);
-        }
+        Action::Cutout(change) => notice = change.apply(studio, cancel)?,
+        Action::Image(path) => select_image(studio, path, cancel)?,
         Action::Folder(path) => {
             let path = absolute(path)?;
             ensure!(
@@ -256,6 +301,10 @@ pub(crate) fn apply(
         Action::Job(id) => load_job(client, studio, &id)?,
         Action::Generate => {
             let current = studio.current();
+            ensure!(
+                current.page != Page::Cutout,
+                "Save the cutout as an input or return to the model before generating"
+            );
             let image = current
                 .resource
                 .image
@@ -303,7 +352,7 @@ fn export(
     cancel: &CancellationScope,
 ) -> Result<String> {
     ensure!(
-        studio.current().page != Page::Volume,
+        !matches!(studio.current().page, Page::Volume | Page::Cutout),
         "Open the final viewport before exporting a GLB or map"
     );
     let glb = studio

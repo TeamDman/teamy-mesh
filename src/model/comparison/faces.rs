@@ -8,6 +8,17 @@ use teamy_cancellation::CancellationScope;
 // Their first indices are monotonically increasing, so a merge suffices.
 // Compare the original diagonal and winding after mapping to stable cell IDs.
 type Pair = [u32; 6];
+/// Identical oriented quadrilateral, split along the other diagonal.
+/// The two canonical layouts are emitted directly by the dual decoder.
+fn opposite(pair: Pair) -> Pair {
+    let [a, b, c, first, _, d] = pair;
+    if first == a {
+        [a, b, d, d, b, c]
+    } else {
+        [a, b, d, a, d, c]
+    }
+}
+
 struct Faces<'a> {
     bytes: &'a [[u8; 24]],
     ids: &'a [u32],
@@ -62,7 +73,8 @@ impl<'a> Faces<'a> {
                     && q0 != q2
                     && q1 != q2
                     && ((p0 == q0 && p2 == q1 && p1 != q2) || (p2 == q0 && p1 == q1 && p0 != q2))
-                    && !output[..count].contains(&pair),
+                    && !output[..count].contains(&pair)
+                    && !output[..count].contains(&opposite(pair)),
                 "Invalid or repeated dual face pair"
             );
             output[count] = pair;
@@ -81,10 +93,11 @@ pub(super) fn matching(
     reference: &[u8],
     native: &[u8],
     cancel: &CancellationScope,
-) -> Result<usize> {
+) -> Result<(usize, usize)> {
     let mut left = Faces::new(reference, &cells.reference)?;
     let mut right = Faces::new(native, &cells.native)?;
     let mut pairs = 0;
+    let mut changed_diagonal = 0;
     let mut groups = 0_usize;
     loop {
         if groups.is_multiple_of(8192) {
@@ -92,13 +105,19 @@ pub(super) fn matching(
         }
         let id = left.anchor()?.min(right.anchor()?);
         if id == u32::MAX {
-            return Ok(pairs);
+            return Ok((pairs, changed_diagonal));
         }
         let mut a = [[0; 6]; 3];
         let mut b = [[0; 6]; 3];
         let n = left.take(id, &mut a)?;
         let m = right.take(id, &mut b)?;
-        pairs += a[..n].iter().filter(|pair| b[..m].contains(pair)).count();
+        for &pair in &a[..n] {
+            if b[..m].contains(&pair) {
+                pairs += 1;
+            } else if b[..m].contains(&opposite(pair)) {
+                changed_diagonal += 1;
+            }
+        }
         groups += 1;
     }
 }
@@ -125,12 +144,23 @@ mod tests {
             let left = bytes([0, 2, 3, 0, 3, 4]);
             assert_eq!(
                 matching(&cells, &left, &bytes([0, 1, 2, 0, 2, 3]), &cancel)?,
-                1
+                (1, 0)
             );
             assert_eq!(
                 matching(&cells, &left, &bytes([0, 1, 3, 3, 1, 2]), &cancel)?,
-                0
+                (0, 1)
             );
+            let split = bytes([0, 2, 4, 4, 2, 3]);
+            assert_eq!(
+                matching(&cells, &split, &bytes([0, 1, 2, 0, 2, 3]), &cancel)?,
+                (0, 1)
+            );
+            assert_eq!(
+                matching(&cells, &left, &bytes([0, 3, 2, 0, 2, 1]), &cancel)?,
+                (0, 0)
+            );
+            let repeated = [left.clone(), split].concat();
+            let _ = matching(&cells, &repeated, &bytes([0, 1, 2, 0, 2, 3]), &cancel).unwrap_err();
             let _ = matching(&cells, &left, &bytes([4, 1, 3, 3, 1, 2]), &cancel).unwrap_err();
             let _ = matching(&cells, &left, &left[..19], &cancel).unwrap_err();
             Ok(())

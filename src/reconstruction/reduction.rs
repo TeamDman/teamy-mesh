@@ -1,3 +1,4 @@
+use super::contact_index::ContactIndex;
 use super::incidence::Incidence;
 use super::quadric::Quadric;
 use super::surface::Surface;
@@ -9,11 +10,12 @@ impl Surface {
     pub(super) fn reduce(
         &mut self,
         target: usize,
+        checked: bool,
         mut report: impl FnMut(usize),
         cancel: &CancellationScope,
-    ) -> Result<()> {
+    ) -> Result<u64> {
         if self.faces.len() <= target {
-            return Ok(());
+            return Ok(0);
         }
         let mut metrics = vec![Quadric::default(); self.points.len()];
         for (i, face) in self.faces.iter().enumerate() {
@@ -26,6 +28,7 @@ impl Surface {
                 *item = item.plus(plane);
             }
         }
+        let mut rejected = 0;
         let mut passes = 0;
         while self.faces.len() > target {
             passes += 1;
@@ -35,13 +38,19 @@ impl Surface {
             );
             cancel.bail_if_cancelled()?;
             let prior = self.faces.len();
-            self.collapse(&mut metrics, target, cancel)?;
+            let mut contacts = checked
+                .then(|| ContactIndex::build(self, cancel))
+                .transpose()?;
+            self.collapse(&mut metrics, target, contacts.as_mut(), cancel)?;
+            if let Some(index) = contacts {
+                rejected += index.rejected;
+            }
             if self.faces.len() == prior {
                 break;
             }
             report(self.faces.len());
         }
-        Ok(())
+        Ok(rejected)
     }
 
     fn ranked_edges(
@@ -79,6 +88,7 @@ impl Surface {
         &mut self,
         metrics: &mut Vec<Quadric>,
         target: usize,
+        mut contacts: Option<&mut ContactIndex>,
         cancel: &CancellationScope,
     ) -> Result<()> {
         let adjacency = Incidence::build(self, cancel)?;
@@ -106,6 +116,11 @@ impl Surface {
             let (point, _) = combined.candidate(self.points[left], self.points[right]);
             if !point.iter().all(|p| p.is_finite())
                 || !adjacency.permits(self, first, second, point)
+            {
+                continue;
+            }
+            if let Some(index) = contacts.as_deref_mut()
+                && !index.try_patch(self, &adjacency, [first, second], point, cancel)?
             {
                 continue;
             }

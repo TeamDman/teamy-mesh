@@ -84,6 +84,10 @@ fn write_pair(dir: &Path, paint_latent: &[u8], value: f32) -> Result<()> {
             files,
             progress: Progress::default(),
             gpu_stage: None,
+            host_page_rows: None,
+            batch: None,
+            cached_source_bytes: None,
+            layers: None,
         };
         fs::write(out.join("decode.json"), facet_json::to_string(&record)?)?;
     }
@@ -156,10 +160,19 @@ fn peer_command_requires_both_folders_and_a_single_comparison_mode() -> Result<(
         String::from_utf8_lossy(&pair.stderr)
     );
     let result: DecodeComparison = facet_json::from_slice(&pair.stdout)?;
-    assert!(result.passed);
+    assert!(result.passed && result.reference_device.is_none());
     for args in [
         &[][..],
         &["--peer-surface", "shape"],
+        &["--capture", "capture", "--reference", "sample.bin"],
+        &[
+            "--capture",
+            "capture",
+            "--peer-surface",
+            "shape",
+            "--peer-appearance",
+            "paint",
+        ],
         &[
             "--reference",
             "sample.bin",
@@ -171,7 +184,7 @@ fn peer_command_requires_both_folders_and_a_single_comparison_mode() -> Result<(
     ] {
         let refused = compare(args)?;
         assert!(!refused.status.success());
-        assert!(String::from_utf8_lossy(&refused.stderr).contains("Provide either"));
+        assert!(String::from_utf8_lossy(&refused.stderr).contains("Choose --capture"));
     }
     Ok(())
 }

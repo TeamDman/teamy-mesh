@@ -1,6 +1,8 @@
 pub mod admission;
 pub mod compare;
 pub mod config;
+pub mod controls;
+pub mod cutout;
 mod studio_cli;
 pub use studio_cli::StudioArgs;
 pub mod back;
@@ -14,6 +16,7 @@ pub mod job;
 pub mod navigate;
 pub mod new;
 pub mod open;
+pub mod pair;
 pub mod refresh;
 pub mod select;
 pub mod settings;

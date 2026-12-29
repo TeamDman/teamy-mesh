@@ -93,11 +93,16 @@ pub fn render(
         (1..=8192).contains(&width) && (1..=8192).contains(&height),
         "Render size must be 1 to 8192 pixels per side"
     );
+    let samples = cam.samples.scale();
+    let [width, height] = [width * samples, height * samples];
+    ensure!(
+        width <= 8192 && height <= 8192,
+        "Four-sample views are limited to 4096 pixels per side"
+    );
     let (projected, normals) = project(asset, cam, [width, height], cancel)?;
     let mut depth = vec![f32::NEG_INFINITY; (width * height) as usize];
     let mut frame = RgbaImage::new(width, height);
     let mut work = 0_u64;
-    let (tw, th) = asset.base.dimensions();
     for (triangle, &[ia, ib, ic]) in asset.faces.iter().enumerate() {
         if triangle.is_multiple_of(128) {
             cancel.bail_if_cancelled()?;
@@ -128,7 +133,7 @@ pub fn render(
             third_x.hypot(third_y),
             second_x.hypot(second_y),
         ]
-        .map(|len| det.abs() / len.max(1e-7));
+        .map(|len| (det.abs() / len.max(1e-7)) / samples as f32);
         for y in ys {
             if y % 128 == 0 {
                 cancel.bail_if_cancelled()?;
@@ -150,27 +155,20 @@ pub fn render(
                     continue;
                 }
                 depth[index] = depth_value;
-                let texel = |axis: usize, size: u32| {
-                    ((blend(ta[axis], tb[axis], tc[axis]).clamp(0., 1.) * size as f32) as u32)
-                        .min(size - 1)
-                };
-                let tx = texel(0, tw);
-                let ty = texel(1, th);
+                let uv = from_fn(|axis| blend(ta[axis], tb[axis], tc[axis]));
+                let (base, surface) = cam.texture_filter.sample(&asset.base, &asset.surface, uv);
                 let normal = normalize(from_fn(|axis| blend(na[axis], nb[axis], nc[axis])));
                 let normal = if det > 0. { scale(normal, -1.) } else { normal };
                 let distance = (alpha * edges[0])
                     .min(beta * edges[1])
                     .min(gamma * edges[2]);
-                let [red, green, blue] = cam.shading.shade(
-                    asset.base.get_pixel(tx, ty).0,
-                    asset.surface.get_pixel(tx, ty).0,
-                    normal,
-                    asset.factors,
-                    distance,
-                );
+                let [red, green, blue] =
+                    cam.shading
+                        .shade(base, surface, normal, asset.factors, distance);
                 frame.put_pixel(x, y, Rgba([red, green, blue, 255]));
             }
         }
     }
-    Ok(frame)
+    drop(depth);
+    cam.samples.resolve(frame, cancel)
 }

@@ -37,7 +37,7 @@ fn links(mesh: &Surface, cancel: &CancellationScope) -> Result<Vec<[usize; 3]>> 
     Ok(adjacent)
 }
 
-fn separated(first: [[f32; 2]; 3], second: [[f32; 2]; 3]) -> bool {
+pub(super) fn separated(first: [[f32; 2]; 3], second: [[f32; 2]; 3]) -> bool {
     for i in 0..3 {
         let [ax, ay] = first[i].map(f64::from);
         let [bx, by] = first[(i + 1) % 3].map(f64::from);

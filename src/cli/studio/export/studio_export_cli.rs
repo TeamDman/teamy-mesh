@@ -21,7 +21,8 @@ pub struct StudioExportArgs {
     /// New file.
     #[facet(args::named)]
     pub output: String,
-    /// Model (default), base-color or metallic-roughness.
+    /// Model (default), indexed, base-color or metallic-roughness.
+    /// Indexed only merges byte-identical native corners. It preserves UV seams.
     #[facet(args::named)]
     pub part: Option<ExportPart>,
 }

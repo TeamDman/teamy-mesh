@@ -1,25 +1,25 @@
 use std::mem::swap;
 /// Growing union-find for components and the two ends of each undirected edge.
 #[derive(Debug, Default)]
-pub(super) struct DisjointSet {
+pub(crate) struct DisjointSet {
     parent: Vec<usize>,
     rank: Vec<u8>,
 }
 impl DisjointSet {
-    pub(super) fn push(&mut self) -> usize {
+    pub(crate) fn push(&mut self) -> usize {
         let id = self.parent.len();
         self.parent.push(id);
         self.rank.push(0);
         id
     }
-    pub(super) fn root(&mut self, mut i: usize) -> usize {
+    pub(crate) fn root(&mut self, mut i: usize) -> usize {
         while self.parent[i] != i {
             self.parent[i] = self.parent[self.parent[i]];
             i = self.parent[i];
         }
         i
     }
-    pub(super) fn join(&mut self, i: usize, j: usize) {
+    pub(crate) fn join(&mut self, i: usize, j: usize) {
         let mut a = self.root(i);
         let mut b = self.root(j);
         if a == b {

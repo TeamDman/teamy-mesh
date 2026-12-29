@@ -1,5 +1,6 @@
 use crate::cli::output::CliOutput;
 use crate::model::DecodeTarget;
+use crate::model::DecoderBatch;
 use crate::model::Precision;
 use arbitrary::Arbitrary;
 use eyre::Result;
@@ -30,9 +31,26 @@ pub struct ModelDecodeArgs {
     /// f32 (default) or bf16.
     #[facet(args::named)]
     pub precision: Option<Precision>,
-    /// Explicit RTX 4090 decoder qualification, f32 only. Requires the guarded CUDA environment.
+    /// Explicit RTX 4090 decoder qualification. Use --stream for a BF16 control.
     #[facet(args::named, default)]
     pub cuda: bool,
+    /// Keep feature grids on the host and project bounded CUDA pages. Requires --cuda.
+    #[facet(args::named, default)]
+    pub stream: bool,
+    /// For --cuda --stream, stage one source grid on the
+    /// device when it fits the bounded read-only convolution cache.
+    #[facet(args::named, default)]
+    pub cache_neighbors: bool,
+    /// With --cache-neighbors, compare every activation with the verified
+    /// synthetic trace made by model trace --capture decoder-layers.
+    #[facet(args::named)]
+    pub layer_reference: Option<String>,
+    /// With --layer-reference only. Use gather (512 MiB convolution tiles),
+    /// wide (also 16,384-row MLP pages), fixed (pad the last MLP page)
+    /// matrix (whole MLP batches bounded to 256 MiB of BF16 input) or
+    /// grid (also apply complete score and output heads up to 448 MiB).
+    #[facet(args::named)]
+    pub batch: Option<DecoderBatch>,
 }
 impl ModelDecodeArgs {
     #[cfg(not(feature = "native-encoder"))]
@@ -52,6 +70,20 @@ impl ModelDecodeArgs {
         use crate::sdk::Client;
         use crate::sdk::Progress;
         use eyre::ensure;
+        ensure!(!self.stream || self.cuda, "Use --stream with --cuda");
+        ensure!(
+            !self.cache_neighbors || self.stream,
+            "Use --cache-neighbors with --cuda --stream"
+        );
+        ensure!(
+            self.layer_reference.is_none()
+                || self.cache_neighbors && self.precision == Some(Precision::Bf16),
+            "Use --layer-reference with --cache-neighbors --precision bf16"
+        );
+        ensure!(
+            self.batch.is_none() || self.layer_reference.is_some(),
+            "Use --batch only with --layer-reference"
+        );
         if !self.cuda {
             require_cpu()?;
         }
@@ -70,7 +102,20 @@ impl ModelDecodeArgs {
         };
         let observe = |p: &Progress| tracing::info!(phase=%p.phase,elapsed_ms=p.elapsed_ms,progress=%p.label(),"Native decoder");
         let client = Client::local()?;
-        let report = if self.cuda {
+        let report = if let Some(reference) = self.layer_reference {
+            SparseDecoder::run_cuda_observed(
+                &client,
+                &request,
+                reference.as_ref(),
+                self.batch,
+                observe,
+                cancel,
+            )?
+        } else if self.cache_neighbors {
+            SparseDecoder::run_cuda_cached(&client, &request, observe, cancel)?
+        } else if self.stream {
+            SparseDecoder::run_cuda_streamed(&client, &request, observe, cancel)?
+        } else if self.cuda {
             SparseDecoder::run_cuda_once(&client, &request, observe, cancel)?
         } else {
             SparseDecoder::run_once(&client, &request, observe, cancel)?

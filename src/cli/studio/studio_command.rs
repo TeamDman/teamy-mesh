@@ -22,14 +22,20 @@ pub enum StudioCommand {
     Forward(super::forward::StudioForwardArgs),
     /// Orbit, zoom, pan or change shading.
     View(super::view::StudioViewArgs),
+    /// Inspect two intersecting faces and their UV coordinates, or clear the detail.
+    Pair(super::pair::StudioPairArgs),
     /// Choose a second model, move the shared-camera divider or clear the comparison.
     Compare(super::compare::StudioCompareArgs),
     /// Select a weight path or machine, validate the current variant or restore discovery.
     Config(super::config::StudioConfigArgs),
+    /// Show basic or advanced Rust export controls without changing generation settings.
+    Controls(super::controls::StudioControlsArgs),
     /// Change generation settings on this tab.
     Settings(super::settings::StudioSettingsArgs),
     /// Set or replace the input PNG.
     Image(super::image::StudioImageArgs),
+    /// Preview, adjust or save an edge-connected PNG mask.
+    Cutout(super::cutout::StudioCutoutArgs),
     /// Select the output parent or reset to internal storage.
     Folder(super::folder::StudioFolderArgs),
     /// Open a revision tab by its job ID.

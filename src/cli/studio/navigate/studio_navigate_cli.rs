@@ -16,7 +16,7 @@ pub struct StudioNavigateArgs {
     /// Target and revision.
     #[facet(flatten, default)]
     pub target: TargetArgs,
-    /// Select viewport, topology, textures, jobs or setup.
+    /// Select input, cutout, viewport, volume, topology, overlaps, textures, compare, timing, export-timing, jobs or setup.
     #[facet(args::named)]
     pub page: Page,
 }

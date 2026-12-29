@@ -1,5 +1,6 @@
 use crate::cli::output::CliOutput;
 use crate::model::Attention;
+use crate::model::DinoEvaluation;
 use crate::model::DinoStorage;
 use arbitrary::Arbitrary;
 use eyre::Result;
@@ -17,6 +18,12 @@ pub struct ModelEncodeArgs {
     /// Explicitly qualify the f16 parameter storage and f32 SDPA graph on guarded CUDA.
     #[facet(args::named, default)]
     pub cuda: bool,
+    /// Explicit CUDA caddy comparison. phase moves rotary angles to the GPU.
+    /// frequency moves the inverse-frequency buffer too. pixels tests image
+    /// normalization alone. inputs combines phase and pixels. channels-last
+    /// also preserves interleaved strides for the patch convolution.
+    #[facet(args::named)]
+    pub evaluation: Option<DinoEvaluation>,
     /// One of 512 or 1024. Omit to run both on the same resident encoder.
     #[facet(args::named)]
     pub resolution: Option<u32>,
@@ -98,6 +105,10 @@ impl ModelEncodeArgs {
         use std::path::Path;
         let storage = self.storage.unwrap_or_default();
         let attention = self.attention.unwrap_or_default();
+        ensure!(
+            self.evaluation.is_none() || (self.cuda && self.compare.is_some()),
+            "Use --evaluation only with --cuda and --compare"
+        );
         if self.cuda {
             ensure!(
                 storage == DinoStorage::F16 && attention == Attention::Sdpa && self.trace.is_none(),
@@ -125,7 +136,7 @@ impl ModelEncodeArgs {
                 output: self.output.as_deref(),
                 compare: self.compare.is_some(),
             };
-            let (w, f, g) = files.encode(&client, &inputs, observe, cancel)?;
+            let (w, f, g) = files.encode(&client, &inputs, self.evaluation, observe, cancel)?;
             (w, f, Some(g))
         } else {
             let encoder = Encoder::load_with_storage(&client, storage, observe, cancel)?;

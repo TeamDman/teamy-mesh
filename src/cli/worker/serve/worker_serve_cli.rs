@@ -12,7 +12,14 @@ use teamy_cancellation::CancellationScope;
 #[derive(Facet, Arbitrary, Debug, PartialEq)]
 #[facet(rename_all = "kebab-case")]
 pub struct WorkerServeArgs {
-    /// Choose reference (isolated GPU, default), native-cpu (Rust), native-cuda (Turbo sampling and sparse decoding), native-cuda-full (all nine Turbo neural passes) or inspect for GLB audit.
+    /// Choose reference (isolated GPU, default), native-cpu, native-cuda
+    /// (seven CUDA stages) or native-cuda-full (all nine). Select
+    /// native-cuda-bf16 for BF16 sampling with float32 decoders, or
+    /// native-cuda-bf16-vae for BF16 sampling and sparse decoding.
+    /// The experimental native-cuda-session reuses one CUDA context per BF16 VAE job
+    /// and uses packed key and value pages for fine shape and texture.
+    /// All three require the optional CUDA kernel and keep dense decoding in float32.
+    /// Use inspect for GLB audits without generation.
     #[facet(args::named)]
     pub backend: Option<Backend>,
     /// Number of admitted jobs including the active request. Default 4.

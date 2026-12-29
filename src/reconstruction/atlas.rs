@@ -1,8 +1,10 @@
+use super::UvReport;
 use super::chart::Chart;
 use super::projection::Projection;
 use super::surface::Surface;
 use crate::asset::dot;
 use crate::asset::sub;
+use crate::sdk::UvMode;
 use eyre::Result;
 use eyre::ensure;
 use image::RgbImage;
@@ -13,6 +15,7 @@ use teamy_cancellation::CancellationScope;
 /// Sampling uses texel centers. A one-texel gutter is extended where space permits.
 pub(super) struct Atlas {
     pub(super) charts: usize,
+    pub(super) report: Option<UvReport>,
     pub(super) texel_budget: u64,
     pub(super) uv: Vec<[[f32; 2]; 3]>,
     pub(super) color: RgbImage,
@@ -23,6 +26,7 @@ impl Atlas {
         mesh: &Surface,
         projection: &Projection<'_>,
         size: u32,
+        mode: UvMode,
         mut report: impl FnMut(usize),
         cancel: &CancellationScope,
     ) -> Result<Self> {
@@ -32,7 +36,11 @@ impl Atlas {
             width <= size / 2,
             "The reduced mesh needs a larger texture. Increase --texture or lower --triangles"
         );
+        if mode == UvMode::Pec {
+            return Self::pec(mesh, projection, size, report, cancel);
+        }
         let mut atlas = Self {
+            report: None,
             charts: mesh.faces.len(),
             texel_budget: 32_000_000 + u64::from(size).pow(2) * 128,
             uv: Vec::with_capacity(mesh.faces.len()),

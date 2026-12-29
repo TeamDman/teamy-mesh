@@ -4,6 +4,7 @@ use super::trace_comparison::capture;
 use super::trace_metrics::Moments;
 use super::trace_metrics::TraceMetrics;
 use crate::file_io;
+use crate::model::Precision;
 use eyre::Result;
 use eyre::bail;
 use eyre::ensure;
@@ -33,15 +34,8 @@ pub struct TraceConditionComparison {
     pub different_bf16_patches: usize,
 }
 
-// The discarded half has 16 bits. The retained low bit breaks midpoint
-// ties toward the even neighbour. Nonfinite inputs and overflows are refused.
-fn rounded(value: f32) -> Result<f32> {
-    ensure!(value.is_finite(), "Nonfinite conditioning component");
-    let raw = value.to_bits();
-    let bias = 0x7fff + ((raw >> 16) & 1);
-    let result = f32::from_bits((raw + bias) & 0xffff_0000);
-    ensure!(result.is_finite(), "Conditioning component overflows bf16");
-    Ok(result)
+pub(super) fn rounded(value: f32) -> Result<f32> {
+    Precision::round_bf16(value)
 }
 
 impl TraceConditionComparison {

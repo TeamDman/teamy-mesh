@@ -15,6 +15,8 @@ use crate::model::DecodeTarget;
 use crate::model::DinoStorage;
 use crate::model::Precision;
 use crate::model::Stage;
+use crate::model::StructureEvaluation;
+use crate::reconstruction::AssemblyReport;
 use crate::reconstruction::AssemblyRequest;
 use crate::sdk::Backend;
 use crate::sdk::Client;
@@ -95,7 +97,7 @@ impl Pipeline {
         &mut self,
         job: &mut NativeJob<'_>,
         source: Vec<u8>,
-    ) -> Result<(Vec<u8>, bool)> {
+    ) -> Result<(Vec<u8>, AssemblyReport)> {
         let reused = self.can_reuse(job);
         if reused {
             drop(source);
@@ -105,28 +107,38 @@ impl Pipeline {
             // Replace the previous revision only after both decoders succeed.
             // Its files remain private to the current model and profile.
             let predicted = self.predict(job, source)?;
+            if let Some(session) = job.session.take() {
+                session
+                    .into_inner()
+                    .ok_or_else(|| eyre!("Missing CUDA session"))?
+                    .finish()?;
+            }
             self.decoded = Some(predicted);
         }
         let decoded = self
             .decoded
-            .as_ref()
+            .as_mut()
             .ok_or_else(|| eyre!("Missing decoded mesh"))?;
         job.measure("native GLB export", |j| {
             let request = AssemblyRequest {
-                input: decoded.verified(j.cancel)?,
+                input: decoded.verified(j.settings.material_sampling, j.cancel)?,
                 output: j.root.join("reconstruction.glb"),
                 preserve: false,
                 triangles: j.settings.triangles,
                 texture: j.settings.texture,
                 remesh: j.settings.remesh,
+                postprocess: j.settings.postprocess,
+                contour: j.settings.contour,
+                reduction: j.settings.reduction,
+                uv_mode: j.settings.uv_mode,
             };
-            let receipt = request.assemble(j.observe(), j.cancel)?;
+            let receipt = request.assemble_with(&mut decoded.session, j.observe(), j.cancel)?;
             let bytes = file_io::read(&receipt.output, j.cancel)?;
             ensure!(
                 file_io::digest(&bytes, j.cancel)? == receipt.sha256,
                 "Generated mesh changed during finalization"
             );
-            Ok((bytes, reused))
+            Ok((bytes, receipt))
         })
     }
 
@@ -174,11 +186,11 @@ impl Pipeline {
                 directory.path(),
             )
         })?;
-        DecodedMesh::record(job, directory, surface, appearance)
+        DecodedMesh::record(job, directory, surface, appearance, &mask64)
     }
 
     fn condition(&mut self, job: &NativeJob<'_>, bytes: Vec<u8>) -> Result<()> {
-        if self.backend == Backend::NativeCudaFull {
+        if self.backend.full_cuda() {
             // The child opens the original verified, staged PNG by job ID.
             drop(bytes);
             let memory = super::cuda_dense::condition(&self.client, job)?;
@@ -217,11 +229,16 @@ impl Pipeline {
             Stage::Structure | Stage::Shape512 => 512,
             Stage::Shape1024 | Stage::Texture => 1024,
         };
+        let bf16 = self.backend.bf16_sampler();
         let request = SampleRequest {
             stage,
             variant: self.variant,
             seed: job.settings.seed,
-            precision: Precision::F32,
+            precision: if bf16 {
+                Precision::Bf16
+            } else {
+                Precision::F32
+            },
             conditioning: job.root.join(format!("conditioning-{side}.f32")),
             occupancy: occupancy.map(Path::to_owned),
             shape: shape.map(Path::to_owned),
@@ -234,7 +251,21 @@ impl Pipeline {
         // step before launching a short-lived, independently guarded sampler.
         if self.backend.cuda() {
             prepared.checkpoint.cuda = true;
-            prepared.checkpoint.format = 2;
+            prepared.checkpoint.format =
+                StructureEvaluation::worker_format(self.backend).unwrap_or(2);
+            if bf16 {
+                let saved = &mut prepared.checkpoint;
+                let mask = saved.occupancy_sha256.as_deref();
+                if let Some(issue) = StructureEvaluation::grid_limit(stage, saved.tokens, mask) {
+                    return Err(issue.into());
+                }
+                ensure!(
+                    StructureEvaluation::worker_extent(stage, saved.tokens, mask),
+                    "Invalid BF16 {stage:?} occupancy record for {} positions",
+                    saved.tokens
+                );
+                saved.evaluation = Some(StructureEvaluation::bf16_worker(stage));
+            }
         }
         if let Some(directory) = job.recovery {
             let complete = prepared.recover(directory, job.cancel)?;
@@ -280,7 +311,7 @@ impl Pipeline {
     }
 
     fn occupancy(&mut self, job: &NativeJob<'_>, latent: &Path) -> Result<PathBuf> {
-        if self.backend == Backend::NativeCudaFull {
+        if self.backend.full_cuda() {
             let (mask, memory) = super::cuda_dense::structure(&self.client, job, latent)?;
             job.reporter.gpu_stage(memory)?;
             return Ok(mask);
@@ -316,7 +347,11 @@ impl Pipeline {
             occupancy: mask.to_owned(),
             latent: latent.to_owned(),
             guide,
-            precision: Precision::F32,
+            precision: if self.backend.bf16_vae() {
+                Precision::Bf16
+            } else {
+                Precision::F32
+            },
             output: folder.join(format!("decode-{target:?}")),
         };
         if self.backend.cuda() {

@@ -1,7 +1,11 @@
+use crate::cli::model::assembly_input;
 use crate::cli::output::CliOutput;
-use crate::reconstruction::AssemblyInput;
 use crate::reconstruction::AssemblyRequest;
+use crate::sdk::Contour;
+use crate::sdk::Postprocess;
+use crate::sdk::Reduction;
 use crate::sdk::Settings;
+use crate::sdk::UvMode;
 use arbitrary::Arbitrary;
 use eyre::Result;
 use eyre::bail;
@@ -40,29 +44,36 @@ pub struct ModelAssembleArgs {
     /// Reconstruction resolution of 64, 128 (default), 256 or 512.
     #[facet(args::named)]
     pub remesh: Option<u32>,
+    /// None (default), trim components below 1% of the largest by face count, or trim-smooth with 20 smoothing pairs.
+    #[facet(args::named)]
+    pub postprocess: Option<Postprocess>,
+    /// Rust extraction. Tetrahedra (default), dual, closing (flood fill) or
+    /// solid (experimental tetrahedral graph cut). Closing and solid both
+    /// retract a one-cell shell by half a cell and may seal small openings.
+    #[facet(args::named)]
+    pub contour: Option<Contour>,
+    /// Rust simplification. Quadric (default), checked quadric with crossing prevention,
+    /// or midpoint. Checked and midpoint support up to one million extracted faces.
+    #[facet(args::named)]
+    pub reduction: Option<Reduction>,
+    /// Rust UV mapping. Planar (default) or PEC with adaptive conformal charts and a multiscale bake.
+    #[facet(args::named)]
+    pub uv_mode: Option<UvMode>,
 }
 
 impl ModelAssembleArgs {
     pub(crate) fn invoke(self, cancel: &CancellationScope) -> Result<CliOutput> {
-        let input = match (self.glb, self.surface, self.appearance, self.occupancy) {
-            (Some(glb), None, None, None) => AssemblyInput::Glb(glb.into()),
-            (None, Some(surface), Some(appearance), Some(occupancy)) => AssemblyInput::Volume {
-                surface: surface.into(),
-                appearance: appearance.into(),
-                occupancy: occupancy.into(),
-            },
-            (None, Some(surface), Some(appearance), None) => AssemblyInput::Decoded {
-                surface: surface.into(),
-                appearance: appearance.into(),
-            },
-            _ => {
-                bail!(
-                    "Supply --glb alone or both --surface and --appearance with optional --occupancy"
-                );
-            }
-        };
-        if self.preserve && (self.triangles.is_some() || self.remesh.is_some()) {
-            bail!("Omit --triangles and --remesh when preserving source geometry");
+        let input =
+            assembly_input::select(self.glb, self.surface, self.appearance, self.occupancy)?;
+        if self.preserve
+            && (self.triangles.is_some()
+                || self.remesh.is_some()
+                || self.contour.is_some()
+                || self.reduction.is_some())
+        {
+            bail!(
+                "Omit --triangles, --contour, --reduction and --remesh when preserving source geometry"
+            );
         }
         let defaults = Settings::default();
         let request = AssemblyRequest {
@@ -72,6 +83,10 @@ impl ModelAssembleArgs {
             triangles: self.triangles.unwrap_or(defaults.triangles),
             texture: self.texture.unwrap_or(defaults.texture),
             remesh: self.remesh.unwrap_or(defaults.remesh),
+            contour: self.contour.unwrap_or_default(),
+            reduction: self.reduction.unwrap_or_default(),
+            uv_mode: self.uv_mode.unwrap_or_default(),
+            postprocess: self.postprocess.unwrap_or_default(),
         };
         Ok(CliOutput::facet(request.assemble(
             |progress| tracing::info!(phase=%progress.phase,progress=%progress.label(),"GLB reconstruction"),

@@ -1,3 +1,4 @@
+use super::contact_index::ContactIndex;
 use super::incidence::Incidence;
 use super::projection::Projection;
 use super::surface::Surface;
@@ -16,8 +17,12 @@ impl Surface {
         &mut self,
         projection: &Projection<'_>,
         step: f32,
+        checked: bool,
         cancel: &CancellationScope,
-    ) -> Result<()> {
+    ) -> Result<u64> {
+        let mut contacts = checked
+            .then(|| ContactIndex::build(self, cancel))
+            .transpose()?;
         let adjacent = Incidence::build(self, cancel)?;
         for _ in 0..3 {
             let snapshot = self.points.clone();
@@ -50,13 +55,18 @@ impl Surface {
                 for alpha in [0.96, 0.5, 0.25] {
                     let next = add(position, scale(diff, alpha));
                     if self.accepts(id, incident, next) {
+                        if let Some(index) = &mut contacts
+                            && !index.try_patch(self, &adjacent, [id, id], next, cancel)?
+                        {
+                            continue;
+                        }
                         self.points[i] = next;
                         break;
                     }
                 }
             }
         }
-        Ok(())
+        Ok(contacts.map_or(0, |index| index.rejected))
     }
 
     fn accepts(&self, id: u32, incident: &[u32], next: [f32; 3]) -> bool {

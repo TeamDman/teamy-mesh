@@ -1,4 +1,5 @@
 use super::Geometry;
+use crate::asset::FacePair;
 use crate::asset::Inspection;
 use crate::preview::ViewComparison;
 use crate::sdk::JobVolume;
@@ -15,6 +16,9 @@ pub struct Window {
     pub geometry: Geometry,
     pub state: Snapshot,
     pub inspection: Option<Inspection>,
+    /// Visible detail only. Cleared on leaving the intersections page.
+    #[facet(default, skip_serializing_if=Option::is_none)]
+    pub pair: Option<FacePair>,
     /// Receipt of the visible intermediate volume. Mutually exclusive with inspection.
     #[facet(default)]
     pub volume: Option<JobVolume>,

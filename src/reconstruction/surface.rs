@@ -8,7 +8,7 @@ use eyre::ensure;
 use teamy_cancellation::CancellationScope;
 
 /// Y-up triangle surface. Indices refer to positions until the atlas introduces UV seams.
-#[derive(Debug, Default)]
+#[derive(Clone, Debug, Default)]
 pub(super) struct Surface {
     pub(super) points: Vec<[f32; 3]>,
     pub(super) faces: Vec<[u32; 3]>,

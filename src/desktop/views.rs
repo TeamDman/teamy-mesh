@@ -22,7 +22,9 @@ use super::viewport;
 use crate::asset::ExportPart;
 use crate::preview::Camera;
 use crate::sdk::Backend;
+use crate::sdk::JobSnapshot;
 use crate::studio::Action;
+use crate::studio::CutoutChange;
 use crate::studio::Page;
 use crate::studio::Resource;
 use eframe::egui::Align;
@@ -82,7 +84,15 @@ fn draw_header(
             || target == Page::Viewport
                 && matches!(
                     page,
-                    Page::Topology | Page::Textures | Page::Input | Page::Volume | Page::Compare
+                    Page::Topology
+                        | Page::Overlaps
+                        | Page::Textures
+                        | Page::Input
+                        | Page::Cutout
+                        | Page::Volume
+                        | Page::Compare
+                        | Page::Timing
+                        | Page::ExportTiming
                 );
         if button(&mut top, title, active).clicked() {
             cmds.push(Command::Edit(Action::Navigate(target)));
@@ -198,7 +208,13 @@ fn worker_label(frame: &Frame) -> &'static str {
                 "GPU deferred"
             }
         } else if state.worker.active.is_some() {
-            if state.worker.backend == Backend::NativeCudaFull {
+            if state.worker.backend == Backend::NativeCudaSession {
+                "Session job"
+            } else if state.worker.backend.bf16_vae() {
+                "BF16 VAE job"
+            } else if state.worker.backend == Backend::NativeCudaBf16 {
+                "CUDA BF16 job"
+            } else if state.worker.backend == Backend::NativeCudaFull {
                 "Full CUDA job"
             } else if state.worker.backend.cuda() {
                 "CUDA job"
@@ -209,6 +225,12 @@ fn worker_label(frame: &Frame) -> &'static str {
             }
         } else if !state.generation_ready() {
             "Inspect only"
+        } else if state.worker.backend == Backend::NativeCudaSession {
+            "CUDA session"
+        } else if state.worker.backend.bf16_vae() {
+            "BF16 VAE"
+        } else if state.worker.backend == Backend::NativeCudaBf16 {
+            "CUDA BF16"
         } else if state.worker.backend == Backend::NativeCudaFull {
             "Full CUDA"
         } else if state.worker.backend.cuda() {
@@ -229,24 +251,37 @@ fn worker_label(frame: &Frame) -> &'static str {
     }
 }
 
+fn job_status(job: &JobSnapshot) -> String {
+    let status = job.state.name();
+    let time = elapsed(job.elapsed_ms);
+    if job
+        .error
+        .as_ref()
+        .is_some_and(|error| error.grid_limit.is_some())
+    {
+        format!("{status}   ·   Grid limit   ·   {time}")
+    } else if job.stage.eq_ignore_ascii_case(status) || job.stage.is_empty() {
+        format!("{status}   ·   {time}")
+    } else {
+        format!("{status}   ·   {}   ·   {time}", job.stage)
+    }
+}
+
 fn status_bar(ui: &mut Ui, status: Rect, frame: &Frame, narrow: bool) {
     let state = &frame.window.state;
     let tab = state.studio.current();
     let page = tab.page;
     let status_text = if let Some(msg) = &state.notice {
         msg.clone()
+    } else if page == Page::Cutout {
+        super::cutout::status(frame)
     } else if let Some(j) = tab
         .resource
         .job
         .as_ref()
         .and_then(|id| state.jobs.iter().find(|job| job.id == *id))
     {
-        format!(
-            "{}   ·   {}   ·   {}",
-            j.state.name(),
-            j.stage,
-            elapsed(j.elapsed_ms)
-        )
+        job_status(j)
     } else if page == Page::Compare {
         if frame.peer.is_some() {
             if narrow {
@@ -258,11 +293,27 @@ fn status_bar(ui: &mut Ui, status: Rect, frame: &Frame, narrow: bool) {
             "Choose a GLB, tab or revision to compare".to_owned()
         }
     } else if page == Page::Setup {
-        "Choose a worker for generation".to_owned()
+        if !state.worker.running {
+            "Choose a worker for generation".to_owned()
+        } else if state.worker.stopping {
+            "Waiting for the worker to stop".to_owned()
+        } else if let Some(reason) = &state.worker.reason {
+            reason.clone()
+        } else if state.worker.active.is_some() {
+            "Open Jobs to follow the active task".to_owned()
+        } else if state.generation_ready() && tab.resource.image.is_some() {
+            "Return to Studio to generate from this image".to_owned()
+        } else if state.generation_ready() {
+            "Open an image in Studio to generate".to_owned()
+        } else {
+            "Inspection is available".to_owned()
+        }
     } else if page == Page::Jobs {
         "Open a job ID to inspect a revision".to_owned()
     } else if page == Page::Textures {
         "Export the original embedded PNGs".to_owned()
+    } else if page == Page::Overlaps {
+        "Contacts along edges and points are excluded".to_owned()
     } else if page == Page::Topology {
         "Counts account for welded UV seams".to_owned()
     } else if let Some(issue) = state.settings_issue() {
@@ -318,7 +369,9 @@ fn work_area(
     let page = frame.window.state.studio.current().page;
     let height = rect.height();
     let narrow = rect.width() < 790.;
-    if page == Page::Jobs || page == Page::Setup {
+    if page == Page::Cutout {
+        super::cutout::draw(ui, body, frame, images, cmds);
+    } else if page == Page::Jobs || page == Page::Setup {
         pages::workspace(ui, body, frame, cmds);
     } else {
         let mut work = body;
@@ -345,7 +398,11 @@ fn work_area(
             Page::Topology,
             Page::Textures,
             Page::Compare,
+            Page::Timing,
         ] {
+            if target == Page::Timing && resource.job.is_none() && page != target {
+                continue;
+            }
             if target == Page::Compare && resource.glb.is_none() && page != target {
                 continue;
             }
@@ -356,10 +413,19 @@ fn work_area(
             {
                 continue;
             }
-            let active =
-                target == page || page == Page::Input && !narrow && target == Page::Viewport;
-            let name = if narrow && nav.width() < 520. && target == Page::Viewport {
-                "View"
+            let active = target == page
+                || target == Page::Topology && page == Page::Overlaps
+                || target == Page::Timing && page == Page::ExportTiming
+                || page == Page::Input && !narrow && target == Page::Viewport;
+            let name = if narrow && nav.width() < 540. {
+                match target {
+                    Page::Viewport => "View",
+                    Page::Volume => "Grid",
+                    Page::Topology => "Audit",
+                    Page::Textures => "Maps",
+                    Page::Compare => "A/B",
+                    _ => target.label(),
+                }
             } else if target == Page::Viewport
                 && volume.is_some()
                 && resource.job.is_some()
@@ -380,7 +446,7 @@ fn work_area(
                         volume
                             .map_or_else(|| "No mesh".into(), |grid| format!("{}³ grid", grid.side))
                     },
-                    |report| format!("{} triangles", report.triangles),
+                    |report| format!("{} triangles", super::theme::count(report.triangles)),
                 );
                 ui.label(muted(note));
             });
@@ -389,7 +455,10 @@ fn work_area(
         work = work.shrink2(Vec2::new(10., 5.));
         match page {
             Page::Input if narrow => controls::draw(ui, work, frame, images, cmds),
-            Page::Topology | Page::Textures => pages::inspect(ui, work, frame, images, cmds),
+            Page::Topology | Page::Overlaps | Page::Textures => {
+                pages::inspect(ui, work, frame, images, cmds);
+            }
+            Page::Timing | Page::ExportTiming => super::timing::draw(ui, work, frame, cmds),
             _ => viewport::draw(ui, work, frame, images, camera, cmds),
         }
     }
@@ -462,6 +531,11 @@ pub(super) fn draw(
                 Action::Open(Resource {
                     volume: Some(path),
                     ..Resource::default()
+                })
+            } else if page == Page::Cutout {
+                Action::Cutout(CutoutChange {
+                    image: Some(path),
+                    ..CutoutChange::default()
                 })
             } else {
                 Action::Image(path)

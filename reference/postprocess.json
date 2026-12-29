@@ -1,0 +1,24 @@
+{
+  "observations": 12,
+  "dual": {
+    "cells": 4096,
+    "points": 437,
+    "split_points": 440,
+    "faces": 864,
+    "field_sha256": "ad716abcb39c280bc4b4f96fe10e8b03efd70b517a61e52a43c24277305db840",
+    "points_sha256": "3f5f286a7ea9886791adf3914076e780292e13c145ba8db73202284b6a809685",
+    "triangles_sha256": "0423e4ab27821fb42bd100bf8e1b6a57e0f1e1c8f15b7904da5aa3175de44bab",
+    "split_points_sha256": "fcb95a7a55ed1c034bfdcb1bbbb0c08a04ea4c34d4a045463bfff666622af436",
+    "split_triangles_sha256": "8cb09da597a26eaff2a6f42a4c15b44f76b8ed7a4d2d61f176ac6c3971f72b84",
+    "smooth_sha256": "49b1317d6367031b0bf6cedad934356ea51fc85134f8a85dad7ff7118dec4f73"
+  },
+  "torch": "2.11.0+cu128",
+  "device": "cpu",
+  "pairs": 20,
+  "input_faces": 516,
+  "retained_faces": 512,
+  "retained_points": 289,
+  "input_sha256": "cfb4f4d32324979f891a2bd9962f18258ae75196da466f0424996d69074c7753",
+  "faces_sha256": "9a203042d5b66e6b9f8c94253cb61dad98431d2812d2ac1e105edc393058e24f",
+  "output_sha256": "e93c9168bb697ad0a753021ab7e6a1b43e78dfa0baab692503e2fa2c865c1d85"
+}

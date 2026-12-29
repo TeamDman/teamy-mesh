@@ -1,5 +1,6 @@
 use super::atlas::Atlas;
 use super::surface::Surface;
+use crate::asset::Asset;
 use crate::asset::cross;
 use crate::asset::dot;
 use crate::asset::normalize;
@@ -36,12 +37,7 @@ pub(super) fn encode(mesh: &Surface, atlas: &Atlas, cancel: &CancellationScope) 
     let [low, high] = mesh.bounds(cancel)?;
     let normals = mesh.normals(cancel)?;
     let count = mesh.faces.len() * 3;
-    let vectors = count * 12;
-    let pairs = count * 8;
-    let indices = count * 4;
-    let texcoord_at = 2 * vectors;
-    let indices_at = texcoord_at + pairs;
-    let color_at = indices_at + indices;
+    let color_at = count * 36;
     let mut data = Vec::new();
     data.try_reserve_exact(color_at)?;
     for (i, face) in mesh.faces.iter().enumerate() {
@@ -80,10 +76,94 @@ pub(super) fn encode(mesh: &Surface, atlas: &Atlas, cancel: &CancellationScope) 
         }
         data.extend(id.to_le_bytes());
     }
-    debug_assert_eq!(data.len(), color_at);
-    let color_size = png(&mut data, &atlas.color, cancel)?;
+    finish(
+        data,
+        (count, count),
+        [low, high],
+        false,
+        [&atlas.color, &atlas.packed],
+        cancel,
+    )
+}
+
+fn write_vectors<const N: usize>(
+    data: &mut Vec<u8>,
+    values: &[[f32; N]],
+    cancel: &CancellationScope,
+) -> Result<()> {
+    for (i, row) in values.iter().enumerate() {
+        if i.is_multiple_of(4096) {
+            cancel.bail_if_cancelled()?;
+        }
+        data.extend(row.iter().copied().flat_map(f32::to_le_bytes));
+    }
+    Ok(())
+}
+
+/// Preserve the target's indexed geometry, normals and UVs, including seams.
+pub(super) fn encode_target(
+    mesh: &Asset,
+    maps: [&RgbImage; 2],
+    cancel: &CancellationScope,
+) -> Result<Vec<u8>> {
+    let count = mesh.positions.len();
+    let indices = mesh.faces.len() * 3;
+    let mut bounds = [[f32::INFINITY; 3], [f32::NEG_INFINITY; 3]];
+    for (i, position) in mesh.positions.iter().enumerate() {
+        if i.is_multiple_of(4096) {
+            cancel.bail_if_cancelled()?;
+        }
+        for (axis, &x) in position.iter().enumerate() {
+            bounds[0][axis] = bounds[0][axis].min(x);
+            bounds[1][axis] = bounds[1][axis].max(x);
+        }
+    }
+    let mut data = Vec::new();
+    data.try_reserve_exact(32 * count + 4 * indices)?;
+    write_vectors(&mut data, &mesh.positions, cancel)?;
+    write_vectors(&mut data, &mesh.normals, cancel)?;
+    write_vectors(&mut data, &mesh.uv, cancel)?;
+    for (i, tri) in mesh.faces.iter().enumerate() {
+        if i.is_multiple_of(4096) {
+            cancel.bail_if_cancelled()?;
+        }
+        for &index in tri {
+            push_len(&mut data, index)?;
+        }
+    }
+    finish(
+        data,
+        (count, indices),
+        bounds,
+        mesh.double_sided,
+        maps,
+        cancel,
+    )
+}
+
+fn finish(
+    mut data: Vec<u8>,
+    (count, index_count): (usize, usize),
+    [low, high]: [[f32; 3]; 2],
+    double_sided: bool,
+    [base, surface]: [&RgbImage; 2],
+    cancel: &CancellationScope,
+) -> Result<Vec<u8>> {
+    let vectors = count * 12;
+    let pairs = count * 8;
+    let indices = index_count * 4;
+    let texcoord_at = 2 * vectors;
+    let indices_at = texcoord_at + pairs;
+    let color_at = indices_at + indices;
+    let sided = if double_sided {
+        r#""doubleSided":true,"#
+    } else {
+        ""
+    };
+    eyre::ensure!(data.len() == color_at, "Inconsistent GLB data length");
+    let color_size = png(&mut data, base, cancel)?;
     let packed_at = data.len();
-    let packed_size = png(&mut data, &atlas.packed, cancel)?;
+    let packed_size = png(&mut data, surface, cancel)?;
     let size = data.len();
 
     // Only bounded integer lengths and finite numeric arrays are interpolated.
@@ -93,7 +173,7 @@ pub(super) fn encode(mesh: &Surface, atlas: &Atlas, cancel: &CancellationScope) 
   "scenes":[{{"nodes":[0]}}],
   "nodes":[{{"mesh":0}}],
   "meshes":[{{"primitives":[{{"attributes":{{"POSITION":0,"NORMAL":1,"TEXCOORD_0":2}},"indices":3,"material":0,"mode":4}}]}}],
-  "materials":[{{"name":"Surface","pbrMetallicRoughness":{{"baseColorTexture":{{"index":0}},"metallicRoughnessTexture":{{"index":1}}}}}}],
+  "materials":[{{"name":"Surface",{sided}"pbrMetallicRoughness":{{"baseColorTexture":{{"index":0}},"metallicRoughnessTexture":{{"index":1}}}}}}],
   "textures":[{{"sampler":0,"source":0}},{{"sampler":0,"source":1}}],
   "samplers":[{{"magFilter":9729,"minFilter":9729,"wrapS":33071,"wrapT":33071}}],
   "images":[{{"bufferView":4,"mimeType":"image/png"}},{{"bufferView":5,"mimeType":"image/png"}}],
@@ -110,7 +190,7 @@ pub(super) fn encode(mesh: &Surface, atlas: &Atlas, cancel: &CancellationScope) 
     {{"bufferView":0,"componentType":5126,"count":{count},"type":"VEC3","min":{low:?},"max":{high:?}}},
     {{"bufferView":1,"componentType":5126,"count":{count},"type":"VEC3"}},
     {{"bufferView":2,"componentType":5126,"count":{count},"type":"VEC2"}},
-    {{"bufferView":3,"componentType":5125,"count":{count},"type":"SCALAR"}}
+    {{"bufferView":3,"componentType":5125,"count":{index_count},"type":"SCALAR"}}
   ]
 }}"#).into_bytes();
     json.resize(json.len().next_multiple_of(4), b' ');

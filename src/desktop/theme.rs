@@ -163,3 +163,25 @@ pub(super) fn label(
     ui.painter()
         .text(at, anchor, text, FontId::proportional(size), color);
 }
+
+/// Group complete decimal counts without rounding or changing raw SDK values.
+pub(super) fn count(value: impl ToString + Copy) -> String {
+    let mut digits = value.to_string();
+    for at in (1..digits.len()).rev().skip(2).step_by(3) {
+        digits.insert(at, ',');
+    }
+    digits
+}
+
+#[cfg(test)]
+mod count_tests {
+    use super::count;
+    #[test]
+    fn grouped_counts_retain_every_digit() {
+        assert_eq!(count(0), "0");
+        assert_eq!(count(999), "999");
+        assert_eq!(count(1_000), "1,000");
+        assert_eq!(count(20_000), "20,000");
+        assert_eq!(count(1_024_500), "1,024,500");
+    }
+}

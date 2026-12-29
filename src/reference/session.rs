@@ -2,12 +2,14 @@ use super::diagnostic_tail::DiagnosticTail;
 use super::event::Event;
 use super::game_check;
 use super::gpu_lease::GpuLease;
+use super::launch::Launch;
 use super::machine::Machine;
 use super::process::probe;
 use super::request::Request;
 use super::trace_set::TraceSet;
 use crate::sdk::Client;
 use crate::sdk::Configuration;
+use crate::sdk::GpuAdmission;
 use crate::sdk::GpuStageMemory;
 use crate::sdk::Settings;
 use crate::sdk::Variant;
@@ -43,6 +45,7 @@ pub(super) struct Session {
     machine: Machine,
     name: String,
     variant: Variant,
+    launch: Launch,
     lease: GpuLease,
     _model: File,
     child: Child,
@@ -128,14 +131,15 @@ impl Session {
         machine: &Machine,
         config: &Configuration,
         settings: Settings,
+        launch: Launch,
         cancel: &CancellationScope,
     ) -> Result<Self> {
         game_check()?;
         let model = client.model_lease()?;
         let variant = settings.variant;
         let name = format!("teamy-mesh-{}", Uuid::new_v4().simple());
-        let mut command = machine.launch(&name, config, variant, cancel)?;
-        let lease = GpuLease::acquire(client, settings, None, cancel)?;
+        let mut command = machine.launch(&name, config, variant, launch, cancel)?;
+        let lease = GpuLease::acquire(client, settings, launch.pass(), cancel)?;
         let mut child = command
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -171,6 +175,7 @@ impl Session {
             machine: machine.clone(),
             name,
             variant,
+            launch,
             lease,
             _model: model,
             child,
@@ -215,15 +220,22 @@ impl Session {
             "Input exceeds the 256 MiB worker transfer budget"
         );
         let header = Request {
-            settings,
+            settings: settings.try_into()?,
             length: source.len(),
-            trace_caddy: capture.is_some(),
-            operators: capture.as_ref().is_some_and(|set| set.operators),
+            capture: capture.as_ref().map(|set| set.mode),
         };
         let mut frame = facet_json::to_string(&header)?.into_bytes();
         frame.push(b'\n');
-        frame.extend_from_slice(source);
-        progress("sending image")?;
+        frame.try_reserve_exact(source.len())?;
+        for block in source.chunks(256 * 1024) {
+            cancel.bail_if_cancelled()?;
+            frame.extend_from_slice(block);
+        }
+        progress(if self.launch.export_only() {
+            "sending synthetic decoder outputs"
+        } else {
+            "sending image"
+        })?;
         let tx = self
             .send
             .as_ref()
@@ -234,7 +246,7 @@ impl Session {
             self.lease.monitor(cancel)?;
             match self.frames.recv_timeout(Duration::from_millis(125)) {
                 Ok(result) => {
-                    let (event, bytes) = result.wrap_err_with(|| self.diagnostic.message())?;
+                    let (mut event, bytes) = result.wrap_err_with(|| self.diagnostic.message())?;
                     if let Some(error) = event.error {
                         bail!("Reference error: {error}");
                     }
@@ -247,11 +259,18 @@ impl Session {
                         continue;
                     }
                     if event.phase == "result" {
+                        if self.launch.export_only() {
+                            self.validate_export(&mut event.gpu_stages, cancel)?;
+                        }
                         tracing::info!(stages=?event.stages,warm=?event.warm,worker_ms=?event.worker_ms,"Reference generation finished");
                         return Ok(Artifact {
                             bytes,
                             warm: event.warm,
                             reused_decode: None,
+                            reused_index: None,
+                            reused_surface: None,
+                            postprocess: None,
+                            export_timing: None,
                             worker_ms: event.worker_ms,
                             stage_seconds: event.stages,
                             gpu_stages: event.gpu_stages,
@@ -280,6 +299,30 @@ impl Session {
             }
         }
     }
+    fn validate_export(
+        &mut self,
+        stages: &mut [GpuStageMemory],
+        cancel: &CancellationScope,
+    ) -> Result<()> {
+        let expected = [
+            "export",
+            "remesh",
+            "simplify",
+            "uv_unwrap",
+            "bake",
+            "encode_write",
+        ];
+        ensure!(
+            stages.len() == expected.len()
+                && stages.iter().zip(expected).all(|(s, name)| s.stage == name
+                    && s.allocator_ceiling_mib == Some(GpuAdmission::EXPORT_CAP_MIB)),
+            "Missing or unexpected stages in weight-free replay"
+        );
+        stages[0].board = Some(self.lease.observe(cancel)?);
+        ensure!(stages[0].valid(), "Invalid export replay evidence");
+        Ok(())
+    }
+
     pub(super) fn stop(&mut self) -> Result<()> {
         if self.stopped {
             return Ok(());

@@ -13,7 +13,6 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::Mutex;
 use std::time::Instant;
-#[cfg(feature = "native-encoder")]
 use teamy_cancellation::CancellationScope;
 
 #[derive(Debug, Clone)]
@@ -55,7 +54,6 @@ impl Reporter {
         p.job.bytes_done = bytes;
         Ok(())
     }
-    #[cfg(feature = "native-encoder")]
     pub(crate) fn native(&self, step: &Progress, cancel: &CancellationScope) {
         if let Ok(mut counters) = self.progress.lock() {
             // The CUDA mailbox is polled. Seeing one immutable event again
@@ -81,8 +79,11 @@ impl Reporter {
         ensure!(
             receipt.valid()
                 && receipt.peak_reserved_bytes > 0
-                && !p.gpu_stages.iter().any(|r| r.stage == receipt.stage),
-            "Invalid or duplicate native GPU receipt"
+                && !p
+                    .gpu_stages
+                    .iter()
+                    .any(|r| r.stage == receipt.stage || r.session_pid != receipt.session_pid),
+            "Invalid, duplicated or inconsistent native GPU receipt"
         );
         p.gpu_stages.push(receipt);
         Ok(())
@@ -185,9 +186,20 @@ mod tests {
             incremental_reserved_bytes: 4096,
             allocated_before_bytes: 0,
             peak_allocated_bytes: 3333,
+            attention_cache_bytes: None,
+            residual_page_bytes: None,
+            attention_layout: None,
+            session_pid: None,
+            flow_transfer: None,
         };
         reporter.gpu_stage(memory.clone())?;
         assert!(reporter.gpu_stage(memory.clone()).is_err());
+        let changed = GpuStageMemory {
+            stage: "Shape512".into(),
+            session_pid: Some(123),
+            ..memory.clone()
+        };
+        assert!(reporter.gpu_stage(changed).is_err());
         reporter.stage("cancelled")?;
         assert_eq!(reporter.gpu_stages()?, [memory]);
         let next = Reporter::new(Progress::queued(1), Path::new("."));

@@ -24,10 +24,22 @@ pub struct ModelAdmissionArgs {
     /// Inspect one native Turbo CUDA pass or pipeline instead of a reference variant and exporter.
     #[facet(args::named)]
     pub native_stage: Option<NativeStage>,
+    /// Isolated Hybrid export from pinned synthetic decoder outputs. No inference or model loads.
+    #[facet(args::named, default)]
+    pub reference_export: bool,
 }
 impl ModelAdmissionArgs {
     pub(crate) fn invoke(self, cancel: &CancellationScope) -> Result<CliOutput> {
         cancel.bail_if_cancelled()?;
+        if self.reference_export {
+            ensure!(
+                self.native_stage.is_none() && self.variant.is_none() && self.exporter.is_none(),
+                "Use --reference-export alone for the pinned synthetic replay"
+            );
+            return Ok(CliOutput::facet(
+                Client::local()?.reference_export_admission(cancel)?,
+            ));
+        }
         if let Some(stage) = self.native_stage {
             ensure!(
                 self.variant.is_none() && self.exporter.is_none(),

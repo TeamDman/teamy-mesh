@@ -13,6 +13,10 @@ pub enum Page {
     Setup,
     Volume,
     Compare,
+    Timing,
+    Cutout,
+    Overlaps,
+    ExportTiming,
 }
 impl Page {
     #[must_use]
@@ -26,6 +30,10 @@ impl Page {
             Self::Setup => "Setup",
             Self::Volume => "Volume",
             Self::Compare => "Compare",
+            Self::Timing => "Timing",
+            Self::Cutout => "Cutout",
+            Self::Overlaps => "Intersections",
+            Self::ExportTiming => "Export timing",
         }
     }
 }

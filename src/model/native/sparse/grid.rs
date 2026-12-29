@@ -1,8 +1,8 @@
 use super::super::sampling::coordinates;
+use super::grid_index::GridIndex;
 use crate::model::DecodeReport;
 use eyre::Result;
 use eyre::ensure;
-use std::collections::HashMap;
 use teamy_cancellation::CancellationScope;
 
 /// Active cells in model order. The first grid is lexicographic xyz. The four
@@ -31,19 +31,8 @@ impl Grid {
         Ok(Self { side, xyz })
     }
 
-    pub(super) fn index(&self, cancel: &CancellationScope) -> Result<HashMap<[u16; 3], i32>> {
-        let mut map = HashMap::with_capacity(self.xyz.len());
-        for (row, &point) in self.xyz.iter().enumerate() {
-            if row % 4096 == 0 {
-                cancel.bail_if_cancelled()?;
-            }
-            ensure!(
-                point.iter().all(|&axis| axis < self.side)
-                    && map.insert(point, i32::try_from(row)?).is_none(),
-                "Out-of-range or duplicated cell in the sparse grid"
-            );
-        }
-        Ok(map)
+    pub(super) fn index(&self, cancel: &CancellationScope) -> Result<GridIndex> {
+        GridIndex::new(self, cancel)
     }
 
     pub(super) fn refine(

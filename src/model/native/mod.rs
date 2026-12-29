@@ -1,11 +1,29 @@
 //! Rust/LibTorch execution of the pinned models. CPU unless a guarded CUDA stage is explicitly selected.
+#[cfg(mesh_cuda_warp)]
+mod activation;
+mod coarse_control;
 mod cuda_child;
 mod cuda_dense;
+mod page_plan;
+#[cfg(any(test, mesh_cuda_warp))]
+mod query_pages;
+#[cfg(mesh_cuda_warp)]
+mod stream;
+mod stream_control;
+#[cfg(mesh_cuda_warp)]
+mod stream_trace;
 pub(crate) use cuda_dense::DenseFiles;
 mod cuda_mailbox;
 mod cuda_pass;
 mod cuda_stage;
+mod device_session;
+mod session_protocol;
+mod session_runner;
+mod session_scope;
+mod session_weights;
 pub(crate) use cuda_pass::sample_cuda;
+pub(crate) use session_protocol::SessionTask;
+pub(crate) use session_runner::serve_session;
 mod attention;
 mod native_job;
 mod pipeline;
@@ -16,13 +34,23 @@ mod comparison;
 mod decoded_mesh;
 mod encoder;
 mod euler;
+mod gaussian;
+pub(crate) use euler::noise_bytes;
 mod flow;
+mod flow_attention;
 mod flow_block;
 mod online_attention;
 mod operator_probe;
+#[cfg(mesh_cuda_warp)]
+mod warp;
+#[cfg(any(test, mesh_cuda_warp))]
+mod warp_layout;
+pub(crate) use operator_probe::AttentionStudy;
 pub use operator_probe::AttentionTrial;
 pub use operator_probe::OperatorMeasurement;
 pub use operator_probe::OperatorReport;
+pub use operator_probe::ProjectionTrial;
+pub use operator_probe::WarpTrial;
 mod sample_checkpoint;
 mod sample_report;
 mod sample_request;

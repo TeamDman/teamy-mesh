@@ -2,6 +2,7 @@ use crate::asset::ExportPart;
 use crate::studio::Action;
 use crate::studio::Compare;
 use crate::studio::ConfigChange;
+use crate::studio::CutoutChange;
 use crate::studio::ExportTarget;
 use crate::studio::Resource;
 use rfd::FileDialog;
@@ -9,6 +10,8 @@ use rfd::FileDialog;
 #[derive(Debug, Clone, Copy)]
 pub(super) enum Picker {
     Image,
+    Cutout,
+    SaveCutout,
     Glb,
     Compare,
     Folder,
@@ -20,6 +23,27 @@ impl Picker {
     pub(super) fn select(self) -> Option<Action> {
         let dialog = FileDialog::new();
         match self {
+            Self::Cutout => dialog
+                .set_title("Choose a PNG with a solid background")
+                .add_filter("PNG image", &["png"])
+                .pick_file()
+                .map(|image| {
+                    Action::Cutout(CutoutChange {
+                        image: Some(image),
+                        ..CutoutChange::default()
+                    })
+                }),
+            Self::SaveCutout => dialog
+                .set_title("Save a new transparent PNG")
+                .add_filter("PNG image", &["png"])
+                .set_file_name("cutout.png")
+                .save_file()
+                .map(|output| {
+                    Action::Cutout(CutoutChange {
+                        output: Some(output),
+                        ..CutoutChange::default()
+                    })
+                }),
             Self::Image => dialog
                 .set_title("Choose a transparent PNG")
                 .add_filter("PNG image", &["png"])
@@ -61,6 +85,7 @@ impl Picker {
             Self::Save(part) => {
                 let (name, extension) = match part {
                     ExportPart::Model => ("model.glb", "glb"),
+                    ExportPart::Indexed => ("indexed.glb", "glb"),
                     ExportPart::BaseColor => ("base-color.png", "png"),
                     ExportPart::MetallicRoughness => ("metallic-roughness.png", "png"),
                 };

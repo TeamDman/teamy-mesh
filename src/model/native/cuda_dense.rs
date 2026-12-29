@@ -18,10 +18,14 @@ use crate::conditioning::Prepared;
 use crate::file_io;
 use crate::json::Node;
 use crate::model::Attention;
+use crate::model::DinoEvaluation;
 use crate::model::DinoStorage;
 use crate::model::Precision;
 use crate::model::Role;
 use crate::model::WeightReport;
+use crate::reference::CADDY_SOURCE;
+#[cfg(test)]
+use crate::sdk::Backend;
 use crate::sdk::Client;
 use crate::sdk::GpuStageMemory;
 use crate::sdk::JobId;
@@ -40,11 +44,11 @@ use std::sync::Arc;
 use teamy_cancellation::CancellationScope;
 
 #[derive(Debug, Clone, PartialEq, Eq, Facet)]
-struct Request {
-    owner: JobId,
-    input: PathBuf,
+pub(super) struct Request {
+    pub(super) owner: JobId,
+    pub(super) input: PathBuf,
     input_sha256: String,
-    output: PathBuf,
+    pub(super) output: PathBuf,
 }
 
 impl Request {
@@ -109,12 +113,35 @@ impl DenseFiles<'_> {
         self,
         client: &Client,
         inputs: &[Prepared],
+        evaluation: Option<DinoEvaluation>,
         observe: impl FnMut(&Progress),
         cancel: &CancellationScope,
     ) -> Result<(WeightReport, Vec<Features>, GpuStageMemory)> {
         let Some(id) = CudaMailbox::parent()? else {
+            if let Some(control) = evaluation {
+                ensure!(
+                    self.compare
+                        && !inputs.is_empty()
+                        && inputs
+                            .iter()
+                            .all(|image| image.report.source_sha256 == CADDY_SOURCE),
+                    "DINOv3 comparisons require the original synthetic tea caddy"
+                );
+                return Encoder::run_cuda_owned(
+                    client,
+                    inputs,
+                    Arc::new(client.model_lease()?),
+                    Some(control),
+                    observe,
+                    cancel,
+                );
+            }
             return Encoder::run_cuda_once(client, inputs, observe, cancel);
         };
+        ensure!(
+            evaluation.is_none(),
+            "Unexpected CUDA encoder control in worker"
+        );
         let [small, large] = inputs else {
             eyre::bail!("Both DINOv3 grids are required");
         };
@@ -126,8 +153,12 @@ impl DenseFiles<'_> {
         );
         let request = self.request(id, small.report.source_sha256.clone())?;
         let (lease, control) = request.authorize(client, CudaStage::Dino)?;
+        let mode = control
+            .as_ref()
+            .is_some_and(|p| p.backend.bf16_sampler())
+            .then_some(DinoEvaluation::Phase);
         CudaMailbox::supervise(control, observe, cancel, |notify| {
-            Encoder::run_cuda_owned(client, inputs, Arc::new(lease), notify, cancel)
+            Encoder::run_cuda_owned(client, inputs, Arc::new(lease), mode, notify, cancel)
         })
     }
 
@@ -203,6 +234,11 @@ pub(super) fn condition(client: &Client, job: &NativeJob<'_>) -> Result<GpuStage
     job.cancel.bail_if_cancelled()?;
     let stage = CudaStage::Dino;
     let id = owner(client)?;
+    let expected = client
+        .worker_status()?
+        .backend
+        .bf16_sampler()
+        .then_some(DinoEvaluation::Phase);
     let request = Request {
         input: client.job_dir(&id)?.join("source"),
         owner: id,
@@ -237,6 +273,7 @@ pub(super) fn condition(client: &Client, job: &NativeJob<'_>) -> Result<GpuStage
             sequence.preparation.source_sha256 == request.input_sha256
                 && sequence.preparation.resolution == side
                 && sequence.shape == [1, tokens, 1024]
+                && sequence.evaluation == expected
                 && sequence.storage == DinoStorage::F16
                 && sequence.attention == Attention::Sdpa
                 && sequence.output.as_ref() == Some(&path)
@@ -246,7 +283,7 @@ pub(super) fn condition(client: &Client, job: &NativeJob<'_>) -> Result<GpuStage
         );
         drop(verify_buffer(&path, size, &sequence.sha256, job.cancel)?);
     }
-    cuda_child::memory(stage, report.gpu_stage)
+    cuda_child::memory(job, stage, report.gpu_stage)
 }
 
 pub(super) fn structure(
@@ -309,13 +346,12 @@ pub(super) fn structure(
             && report.occupied == grid.iter().copied().map(u32::from).sum::<u32>(),
         "CUDA mask disagrees with the signed logits"
     );
-    Ok((mask, cuda_child::memory(stage, report.gpu_stage)?))
+    Ok((mask, cuda_child::memory(job, stage, report.gpu_stage)?))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::sdk::Backend;
     use crate::sdk::JobSpec;
     use crate::sdk::Settings;
     use crate::sdk::Task;

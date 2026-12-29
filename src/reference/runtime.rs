@@ -1,3 +1,4 @@
+use super::launch::Launch;
 use super::machine::Machine;
 use super::session::Session;
 use crate::sdk::Client;
@@ -81,6 +82,7 @@ impl Runtime {
                 &self.machine,
                 &self.config,
                 spec.settings,
+                Launch::Inference(None),
                 cancel,
             )?);
         }

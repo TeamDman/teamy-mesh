@@ -37,8 +37,17 @@ impl Studio {
         let mut ids = HashSet::new();
         for tab in &self.tabs {
             ensure!(ids.insert(&tab.id), "Found duplicate tab id");
+            if let Some([a, b]) = tab.pair {
+                ensure!(
+                    a != b && tab.resource.glb.is_some(),
+                    "Invalid saved face pair"
+                );
+            }
             if let Some(peer) = &tab.comparison {
                 peer.validate()?;
+            }
+            if let Some(cutout) = &tab.cutout {
+                cutout.validate()?;
             }
             tab.camera.validate()?;
             tab.settings.validate()?;

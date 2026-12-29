@@ -1,6 +1,7 @@
-//! Fixed synthetic structure observation protocol. An optional ninth packet
-//! contains 1,024 spaced components at each inspected operator. Python sends
-//! one CPU buffer after prediction. No operator name becomes a file path.
+//! Fixed synthetic observation protocol. Optional packets contain 1,024
+//! spaced components per observation. Only complete CPU packets leave
+//! the isolated diagnostic. The host fixes all file names.
+use crate::model::Stage;
 use eyre::Result;
 use eyre::ensure;
 use sha2::Digest;
@@ -94,6 +95,32 @@ fn expected(index: usize) -> (String, usize) {
     }
 }
 
+pub(super) const fn rows(stage: Stage) -> usize {
+    if matches!(stage, Stage::Shape1024) {
+        66
+    } else {
+        COUNT
+    }
+}
+
+fn dimensions(index: usize, stage: Stage) -> (String, usize) {
+    let (name, elements) = expected(index);
+    if stage == Stage::Structure {
+        return (name, elements);
+    }
+    let total = match name.as_str() {
+        "condition" => 4101 * 1024,
+        "tokens" if stage == Stage::Texture => 13_469 * 64,
+        "tokens" | "velocity" => 13_469 * 32,
+        "frequency" | "clock" | "modulation" => elements,
+        "self-qkv" => 3 * 13_469 * 1536,
+        "cross-kv" => 2 * 4101 * 1536,
+        "cross-k" => 4101 * 1536,
+        _ => 13_469 * 1536,
+    };
+    (name, total)
+}
+
 fn tag(name: &str) -> u16 {
     let digest = Sha256::digest(name.as_bytes());
     u16::from_le_bytes([digest[0], digest[1]])
@@ -101,18 +128,23 @@ fn tag(name: &str) -> u16 {
 
 #[expect(
     clippy::cast_precision_loss,
-    reason = "All fixed dimensions are exactly representable. The largest is 18 × 2²⁰."
+    reason = "All fixed counts above 2²⁴ are aligned to at least 128 elements."
 )]
 fn packed(n: usize) -> [u8; 4] {
     (n as f32).to_le_bytes()
 }
 
 pub(crate) fn validate(bytes: &[u8], cancel: &CancellationScope) -> Result<()> {
-    let (version, width) = if bytes.len() == COUNT * EXTENDED * 4 {
+    validate_stage(bytes, Stage::Structure, cancel)
+}
+
+pub(super) fn validate_stage(bytes: &[u8], stage: Stage, cancel: &CancellationScope) -> Result<()> {
+    ensure!(stage != Stage::Shape512, "No coarse operator packet");
+    let (version, width) = if bytes.len() == rows(stage) * EXTENDED * 4 {
         (2, EXTENDED * 4)
     } else {
         ensure!(
-            bytes.len() == COUNT * RECORD_BYTES,
+            stage == Stage::Structure && bytes.len() == COUNT * RECORD_BYTES,
             "Invalid structure operator packet length"
         );
         (1, RECORD_BYTES)
@@ -120,7 +152,7 @@ pub(crate) fn validate(bytes: &[u8], cancel: &CancellationScope) -> Result<()> {
     let mut pair = None;
     for (index, row) in bytes.chunks_exact(width).enumerate() {
         cancel.bail_if_cancelled()?;
-        let (name, total) = expected(index);
+        let (name, total) = dimensions(index, stage);
         let (original, extension) = row.split_at(RECORD_BYTES);
         let _ = extras(index, extension)?;
         let values = original.as_chunks::<4>().0;
@@ -131,8 +163,10 @@ pub(crate) fn validate(bytes: &[u8], cancel: &CancellationScope) -> Result<()> {
                 && values[3] == packed(total)
                 && [1, 2, 3].map(packed).contains(&values[4])
                 && ((values[5] == packed(1) && values[6] == packed(0))
-                    || (values[5] == packed(2) && [0, 1].map(packed).contains(&values[6]))),
-            "Unexpected structure operator at {index} ({name})"
+                    || (stage == Stage::Structure
+                        && values[5] == packed(2)
+                        && [0, 1].map(packed).contains(&values[6]))),
+            "Unexpected {stage:?} operator at {index} ({name})"
         );
         let layout = (values[5], values[6]);
         if index == 0 || (index >= 57 && (index - 57).is_multiple_of(3)) {
@@ -151,13 +185,15 @@ pub(crate) fn validate(bytes: &[u8], cancel: &CancellationScope) -> Result<()> {
 
 #[cfg(feature = "native-encoder")]
 mod native {
-    use super::COUNT;
     use super::HEADER;
     use super::RECORD_BYTES;
-    use super::expected;
+    use super::Stage;
+    use super::dimensions;
     use super::extras;
     use super::packed;
+    use super::rows;
     use crate::file_io;
+    use crate::reference::request::CaptureMode;
     use crate::reference::trace_comparison::capture;
     use eyre::Result;
     use eyre::ensure;
@@ -168,6 +204,7 @@ mod native {
         pub glb: String,
         pub digest: String,
         pub conditioning: String,
+        stage: Stage,
         bytes: Vec<u8>,
     }
 
@@ -185,38 +222,45 @@ mod native {
         pub(crate) fn read(
             root: &Path,
             conditioning: &Path,
+            stage: Stage,
             cancel: &CancellationScope,
         ) -> Result<Self> {
             let (glb, data) = capture(root, cancel)?;
-            ensure!(
-                data.operators,
-                "Capture a synthetic reference with --operators"
-            );
-            let condition = data.bytes(0);
+            let (image, packet) = match stage {
+                Stage::Structure if data.mode == CaptureMode::Structure => (0, 8),
+                Stage::Shape1024 if data.is_sparse() => (1, 8),
+                Stage::Texture if data.is_sparse() => (1, 9),
+                _ => {
+                    eyre::bail!("Use the operator capture for the requested stage");
+                }
+            };
+            let condition = data.bytes(image);
             let input = file_io::read_limited(conditioning, condition.len(), cancel)?;
-            ensure!(
-                input == condition,
-                "Use the captured structure conditioning file"
-            );
+            ensure!(input == condition, "Use the captured conditioning bytes");
             let conditioning = file_io::digest(condition, cancel)?;
-            let bytes = data.bytes(8).to_vec();
+            let bytes = data.bytes(packet).to_vec();
             let digest = file_io::digest(&bytes, cancel)?;
             Ok(Self {
                 glb,
                 digest,
                 conditioning,
+                stage,
                 bytes,
             })
         }
 
+        pub(crate) fn len(&self) -> usize {
+            rows(self.stage)
+        }
+
         pub(crate) fn row(&self, index: usize, actual: &str, elements: usize) -> Result<Row<'_>> {
-            ensure!(index < COUNT, "Too many native structure observations");
-            let (label, total) = expected(index);
+            ensure!(index < self.len(), "Too many native observations");
+            let (label, total) = dimensions(index, self.stage);
             ensure!(
                 label == actual && total == elements,
                 "Expected {label} with {total} elements, received {actual} with {elements}"
             );
-            let width = self.bytes.len() / COUNT;
+            let width = self.bytes.len() / self.len();
             let (data, extension) =
                 self.bytes[index * width..(index + 1) * width].split_at(RECORD_BYTES);
             let mut activation = None;
@@ -256,6 +300,38 @@ pub(crate) use native::Operators;
 mod tests {
     use super::*;
     use teamy_cancellation::CancellationToken;
+    #[test]
+    fn reject_cross_stage_or_invalid_sparse_observations() -> Result<()> {
+        CancellationToken::new().with_scope(|scope| -> Result<()> {
+            for stage in [Stage::Shape1024, Stage::Texture] {
+                let mut bytes = vec![0u8; rows(stage) * EXTENDED * 4];
+                for (index, row) in bytes
+                    .as_chunks_mut::<{ EXTENDED * 4 }>()
+                    .0
+                    .iter_mut()
+                    .enumerate()
+                {
+                    let (name, count) = dimensions(index, stage);
+                    row.as_chunks_mut::<4>().0[..HEADER].copy_from_slice(
+                        &[2, index, usize::from(tag(&name)), count, 2, 1, 0].map(packed),
+                    );
+                }
+                validate_stage(&bytes, stage, &scope)?;
+                assert!(validate(&bytes, &scope).is_err());
+                assert!(validate_stage(&bytes, Stage::Shape512, &scope).is_err());
+                let wrong = if stage == Stage::Texture {
+                    Stage::Shape1024
+                } else {
+                    Stage::Texture
+                };
+                assert!(validate_stage(&bytes, wrong, &scope).is_err());
+                bytes.as_chunks_mut::<4>().0[5] = packed(2);
+                assert!(validate_stage(&bytes, stage, &scope).is_err());
+            }
+            Ok(())
+        })
+    }
+
     #[test]
     fn reject_mixed_branches_stale_rows_nonfinite_and_incomplete_probes() -> Result<()> {
         CancellationToken::new().with_scope(|scope| -> Result<()> {

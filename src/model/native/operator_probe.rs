@@ -1,6 +1,6 @@
 //! Compare a compact, evenly spaced sample at each observed operation.
 //! No parameters, activation arrays or hidden scratch are published.
-use crate::reference::OPERATOR_COUNT;
+use crate::model::Stage;
 use crate::reference::OPERATOR_SAMPLES;
 use crate::reference::Operators;
 use crate::reference::TraceMetrics;
@@ -24,6 +24,27 @@ pub struct OperatorReport {
     pub flash_available: bool,
     pub flash_enabled: bool,
     pub observations: Vec<OperatorMeasurement>,
+}
+
+#[derive(Debug, Clone, Facet, PartialEq)]
+pub struct ProjectionTrial {
+    pub rows: i64,
+    pub activation_equal: bool,
+    pub comparison: TraceMetrics,
+}
+
+#[derive(Debug, Clone, Facet, PartialEq)]
+pub struct WarpTrial {
+    pub mode: i32,
+    pub activation_equal: bool,
+    pub comparison: TraceMetrics,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum AttentionStudy {
+    Off,
+    Online,
+    Warp,
 }
 
 #[derive(Debug, Clone, Facet, PartialEq)]
@@ -56,12 +77,17 @@ pub struct OperatorMeasurement {
     pub attention_inputs_equal: Option<[bool; 3]>,
     #[facet(default, skip_serializing_if = Option::is_none)]
     pub attention_trials: Option<Vec<AttentionTrial>>,
+    #[facet(default, skip_serializing_if = Option::is_none)]
+    pub warp_trials: Option<Vec<WarpTrial>>,
+    /// Same projection on zero-padded, fixed-size pages with the original input.
+    #[facet(default, skip_serializing_if = Option::is_none)]
+    pub projection_trials: Option<Vec<ProjectionTrial>>,
     pub comparison: TraceMetrics,
 }
 
 pub(super) struct OperatorProbe {
     source: Operators,
-    study: bool,
+    study: AttentionStudy,
     observations: RefCell<Vec<OperatorMeasurement>>,
     cancel: CancellationScope,
 }
@@ -70,11 +96,13 @@ impl OperatorProbe {
     pub(super) fn open(
         root: &Path,
         conditioning: &Path,
-        study: bool,
+        stage: Stage,
+        study: AttentionStudy,
+        use_warp: bool,
         cancel: &CancellationScope,
     ) -> Result<Self> {
-        let source = Operators::read(root, conditioning, cancel)?;
-        if study {
+        let source = Operators::read(root, conditioning, stage, cancel)?;
+        if (use_warp && stage == Stage::Structure) || study != AttentionStudy::Off {
             let attention = source.row(11, "self-heads", 4096 * 1536)?;
             ensure!(
                 attention.dtype == "bf16"
@@ -87,9 +115,9 @@ impl OperatorProbe {
             );
         }
         Ok(Self {
+            observations: RefCell::new(Vec::with_capacity(source.len())),
             source,
             study,
-            observations: RefCell::new(Vec::with_capacity(OPERATOR_COUNT)),
             cancel: cancel.clone(),
         })
     }
@@ -97,7 +125,7 @@ impl OperatorProbe {
     pub(super) fn check_input(&self, actual: &str) -> Result<()> {
         ensure!(
             self.source.conditioning == actual,
-            "Structure conditioning changed after validation"
+            "Conditioning changed after validation"
         );
         Ok(())
     }
@@ -105,7 +133,7 @@ impl OperatorProbe {
     pub(super) fn finish(self) -> Result<OperatorReport> {
         let observations = self.observations.into_inner();
         ensure!(
-            observations.len() == OPERATOR_COUNT,
+            observations.len() == self.source.len(),
             "Incomplete native operator comparison"
         );
         let (flash_available, flash_enabled) = super::cuda_pass::flash_capabilities()?;
@@ -123,7 +151,7 @@ fn tensor_digest(value: &Tensor, cancel: &CancellationScope) -> Result<[u8; 32]>
     cancel.bail_if_cancelled()?;
     let n = value.numel();
     ensure!(
-        (1..=3 * 4096 * 1536).contains(&n),
+        (1..=3 * 13_469 * 1536).contains(&n),
         "Invalid activation length"
     );
     let cpu = value.f_to_device(Device::Cpu)?.f_contiguous()?;
@@ -140,7 +168,7 @@ fn tensor_digest(value: &Tensor, cancel: &CancellationScope) -> Result<[u8; 32]>
 fn samples(value: &Tensor) -> Result<Vec<u8>> {
     let n = value.numel();
     ensure!(
-        (1..=3 * 4096 * 1536).contains(&n),
+        (1..=3 * 13_469 * 1536).contains(&n),
         "Unexpected observation size"
     );
     // Match the CPU indexing in the isolated probe exactly, including both
@@ -171,6 +199,71 @@ impl<'a> Recorder<'a> {
     pub(super) fn only(self, enabled: bool) -> Self {
         if enabled { self } else { Self::default() }
     }
+    #[cfg(mesh_cuda_warp)]
+    pub(super) fn observing(self) -> bool {
+        self.probe.is_some()
+    }
+
+    /// Investigate projection shape only after both halves of the observation
+    /// have been recorded. Never alter a running trajectory with a trial.
+    #[cfg(mesh_cuda_warp)]
+    pub(super) fn projections(self, mut project: impl FnMut(i64) -> Result<Tensor>) -> Result<()> {
+        let Some(probe) = self.probe else {
+            return Ok(());
+        };
+        let mut entries = probe.observations.try_borrow_mut()?;
+        let count = entries.len();
+        let [.., input, output] = entries.as_mut_slice() else {
+            return Err(eyre!("Missing projection observations"));
+        };
+        ensure!(
+            self.step == 1
+                && matches!(
+                    (
+                        input.comparison.name.as_str(),
+                        output.comparison.name.as_str()
+                    ),
+                    ("mlp-input", "mlp-output") | ("final-norm", "velocity")
+                )
+                && output.native_dtype == "bf16",
+            "Unexpected projection observation order"
+        );
+        if input.activation_equal != Some(true) || output.activation_equal != Some(false) {
+            return Ok(());
+        }
+        let name = output.comparison.name.as_str();
+        let row = probe.source.row(count - 1, name, output.elements)?;
+        let expected = row
+            .activation
+            .ok_or_else(|| eyre!("Missing projection digest"))?;
+        let mut trials = Vec::new();
+        for rows in [
+            512, 1024, 2048, 3072, 3279, 3280, 4096, 4097, 5120, 5277, 6144, 6720, 6734, 6735,
+            7168, 7680, 8191, 8192,
+        ] {
+            probe.cancel.bail_if_cancelled()?;
+            let projected = project(rows)?;
+            ensure!(
+                projected.numel() == output.elements
+                    && projected.device() == Device::Cpu
+                    && projected.f_kind()? == Kind::BFloat16,
+                "Unexpected projection output"
+            );
+            trials.push(ProjectionTrial {
+                rows,
+                activation_equal: tensor_digest(&projected, &probe.cancel)? == expected,
+                comparison: TraceMetrics::dense(
+                    name,
+                    row.samples,
+                    &samples(&projected)?,
+                    &probe.cancel,
+                )?,
+            });
+        }
+        output.projection_trials = Some(trials);
+        Ok(())
+    }
+
     pub(super) fn first(self) -> Self {
         self.only(self.step == 1)
     }
@@ -246,21 +339,23 @@ impl<'a> Recorder<'a> {
             reference_attention_backend = Some(choice.to_owned());
             attention_inputs_equal = Some(matches);
         }
-        let attention_trials = if name == "self-heads" && probe.study {
+        let mut attention_trials = None;
+        let mut warp_trials = None;
+        if name == "self-heads" && probe.study != AttentionStudy::Off {
             ensure!(
                 batch == 2 && attention_inputs_equal == Some([true; 3]),
                 "Study requires three identical self-attention inputs"
             );
-            Some(trials(
-                operands.ok_or_else(|| eyre!("Missing attention inputs"))?,
-                row.activation
-                    .ok_or_else(|| eyre!("Missing attention digest"))?,
-                row.samples,
-                &probe.cancel,
-            )?)
-        } else {
-            None
-        };
+            let inputs = operands.ok_or_else(|| eyre!("Missing attention inputs"))?;
+            let expected = row
+                .activation
+                .ok_or_else(|| eyre!("Missing attention digest"))?;
+            if probe.study == AttentionStudy::Online {
+                attention_trials = Some(trials(inputs, expected, row.samples, &probe.cancel)?);
+            } else {
+                warp_trials = Some(test_warp(inputs, expected, row.samples, &probe.cancel)?);
+            }
+        }
         entries.push(OperatorMeasurement {
             step: self.step,
             reference_batch: row.batch,
@@ -273,6 +368,8 @@ impl<'a> Recorder<'a> {
             reference_attention_backend,
             attention_inputs_equal,
             attention_trials,
+            warp_trials,
+            projection_trials: None,
             comparison,
         });
         Ok(())
@@ -309,6 +406,47 @@ fn trials(
             });
         }
     }
+    Ok(results)
+}
+
+#[cfg(not(mesh_cuda_warp))]
+fn test_warp(
+    _: [&Tensor; 3],
+    _: [u8; 32],
+    _: &[u8],
+    _: &CancellationScope,
+) -> Result<Vec<WarpTrial>> {
+    eyre::bail!("Optional sm_89 attention kernel was not built");
+}
+
+#[cfg(mesh_cuda_warp)]
+fn test_warp(
+    [q, k, v]: [&Tensor; 3],
+    expected: [u8; 32],
+    reference: &[u8],
+    cancel: &CancellationScope,
+) -> Result<Vec<WarpTrial>> {
+    let kernel = super::warp::Warp::open(cancel)?;
+    kernel.verify(cancel)?;
+    let query = q.f_narrow(0, 1, 1)?;
+    let key = k.f_narrow(0, 1, 1)?;
+    let value = v.f_narrow(0, 1, 1)?;
+    let mut results = Vec::with_capacity(64);
+    for mode in 0..64 {
+        cancel.bail_if_cancelled()?;
+        let output = kernel.run([&query, &key, &value], mode, cancel)?;
+        let logical = output
+            .f_transpose(1, 2)?
+            .f_to_device(Device::Cpu)?
+            .f_contiguous()?;
+        let comparison = TraceMetrics::dense("self-heads", reference, &samples(&logical)?, cancel)?;
+        results.push(WarpTrial {
+            mode,
+            comparison,
+            activation_equal: tensor_digest(&logical, cancel)? == expected,
+        });
+    }
+    kernel.close()?;
     Ok(results)
 }
 

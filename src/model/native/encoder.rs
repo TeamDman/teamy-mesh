@@ -8,6 +8,7 @@ use super::probe::Probe;
 use super::rope::Rope;
 use crate::conditioning::Prepared;
 use crate::model::Attention;
+use crate::model::DinoEvaluation;
 use crate::model::DinoStorage;
 use crate::model::Role;
 use crate::model::WeightReport;
@@ -43,12 +44,15 @@ const WIDTH: i64 = 64;
 pub struct Encoder {
     weights: Weights,
     storage: DinoStorage,
+    evaluation: Option<DinoEvaluation>,
     _lease: Arc<File>,
 }
 impl fmt::Debug for Encoder {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("Encoder")
             .field("weights", &self.weights.report)
+            .field("storage", &self.storage)
+            .field("evaluation", &self.evaluation)
             .finish_non_exhaustive()
     }
 }
@@ -113,6 +117,7 @@ impl Encoder {
         Ok(Self {
             weights,
             storage,
+            evaluation: None,
             _lease: lease,
         })
     }
@@ -135,6 +140,7 @@ impl Encoder {
             client,
             inputs,
             Arc::new(client.model_lease()?),
+            None,
             observe,
             cancel,
         )
@@ -144,6 +150,7 @@ impl Encoder {
         client: &Client,
         inputs: &[Prepared],
         lease: Arc<File>,
+        evaluation: Option<DinoEvaluation>,
         mut observe: impl FnMut(&Progress),
         cancel: &CancellationScope,
     ) -> Result<(WeightReport, Vec<Features>, GpuStageMemory)> {
@@ -164,6 +171,7 @@ impl Encoder {
         )?;
         pass.before("DINOv3 device transfer", cancel)?;
         encoder.weights.move_to_cuda(&mut pass, cancel)?;
+        encoder.evaluation = evaluation;
         let mut results = Vec::with_capacity(inputs.len());
         for input in inputs {
             pass.before("DINOv3 conditioning", cancel)?;
@@ -247,7 +255,16 @@ impl Encoder {
             cancel.bail_if_cancelled()?;
             let mut x = self.embed(input, &mut probe)?;
             probe.capture("embeddings", &x)?;
-            let rope = Rope::new(grid)?.on_device(x.device())?;
+            let rope = if self.evaluation.is_some_and(DinoEvaluation::phase) {
+                let frequency_device = if self.evaluation == Some(DinoEvaluation::Frequency) {
+                    x.device()
+                } else {
+                    Device::Cpu
+                };
+                Rope::build(grid, x.device(), frequency_device)?
+            } else {
+                Rope::new(grid)?.on_device(x.device())?
+            };
             for block in 0..DEPTH {
                 cancel.bail_if_cancelled()?;
                 x = self
@@ -299,6 +316,7 @@ impl Encoder {
             preparation: input.report.clone(),
             attention: mode,
             storage: self.storage,
+            evaluation: self.evaluation,
             shape,
             bytes: u64::try_from(bytes.len())?,
             sha256: digest,
@@ -317,16 +335,26 @@ impl Encoder {
             .f_reshape([1, n, n, 3])?
             .f_to_kind(Kind::Float)?
             .f_div_scalar(255.0)?;
-        let mean = Tensor::f_from_slice(&[0.485_f32, 0.456, 0.406])?;
-        let std = Tensor::f_from_slice(&[0.229_f32, 0.224, 0.225])?;
+        let w = &self.weights;
+        let kernel = w.get("embeddings.patch_embeddings.weight")?;
+        let device = if self.evaluation.is_some_and(DinoEvaluation::normalize) {
+            kernel.device()
+        } else {
+            Device::Cpu
+        };
+        let mean = Tensor::f_from_slice(&[0.485_f32, 0.456, 0.406])?.f_to_device(device)?;
+        let std = Tensor::f_from_slice(&[0.229_f32, 0.224, 0.225])?.f_to_device(device)?;
         let pixels = rgb
+            .f_to_device(device)?
             .f_sub(&mean)?
             .f_div(&std)?
-            .f_permute([0, 3, 1, 2])?
-            .f_contiguous()?;
-        let w = &self.weights;
+            .f_permute([0, 3, 1, 2])?;
+        let pixels = if self.evaluation == Some(DinoEvaluation::ChannelsLast) {
+            pixels
+        } else {
+            pixels.f_contiguous()?
+        };
         probe.capture("normalized", &pixels)?;
-        let kernel = w.get("embeddings.patch_embeddings.weight")?;
         let patches = pixels
             .f_to_device(kernel.device())?
             .f_conv2d(

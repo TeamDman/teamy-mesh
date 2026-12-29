@@ -7,9 +7,12 @@ param(
     [ValidatePattern('^[a-zA-Z0-9_-]+$')][string]$Run=[guid]::NewGuid().ToString('N'),
     [Parameter(Mandatory)][ValidateSet('f32','bf16')][string]$Precision,
     [ValidateSet('structure','shape512','shape1024','texture')][string[]]$Stages=@('structure','shape512'),
+    [ValidatePattern('^[a-zA-Z0-9_-]+$')][string]$ConditioningRun,
+    [ValidatePattern('^[a-zA-Z0-9_-]+$')][string]$GridRun,
     [switch]$Operators,
     [switch]$AttentionStudy,
-    [ValidateSet('standard','cuda-clock','paired','full-attention')][string]$Evaluation='standard',
+    [switch]$WarpStudy,
+    [ValidateSet('standard','cuda-clock','paired','full-attention','warp','warp-mlp','warp-euler','warp-spatial','warp-frequency','warp-euler-fma','warp-spatial-fma')][string]$Evaluation='standard',
     [switch]$Resume,
     [switch]$CheckOnly
 )
@@ -23,10 +26,14 @@ if ($Operators -and ($Stages -notcontains 'structure' -or $Resume)) {
 }
 $Evaluation=$Evaluation.ToLowerInvariant()
 $experimental=$Evaluation -ne 'standard'
-if ($experimental -and (!$Operators -or $Precision -ne 'bf16' -or $Stages.Count -ne 1)) {
-    throw 'An evaluation control requires -Operators -Stages structure -Precision bf16'
+$spatial=$Evaluation -in 'warp-spatial','warp-frequency','warp-spatial-fma'
+$coarse=($Evaluation -in 'warp-euler','warp-euler-fma' -or $spatial) -and $Stages.Count -eq 1 -and $Stages[0] -eq 'shape512'
+if ($spatial -and !$coarse) {throw 'Sparse rotary comparisons require shape512'}
+if ($experimental -and ((!$Operators -and !$coarse) -or $Precision -ne 'bf16' -or $Stages.Count -ne 1 -or $Resume)) {
+    throw 'Use one fresh bfloat16 structure control with -Operators or the pinned shape512 pass'
 }
-if ($AttentionStudy -and $Evaluation -ne 'full-attention') {throw 'Use -Evaluation full-attention for the attention study'}
+if ($WarpStudy -and $AttentionStudy) {throw 'Choose one attention study'}
+if (($AttentionStudy -or $WarpStudy) -and $Evaluation -ne 'full-attention') {throw 'Use -Evaluation full-attention for the attention study'}
 $null=& (Join-Path $PSScriptRoot 'Test-CaddyTrace.ps1') -CheckOnly -Run $TraceRun -Executable $mesh -Operators:$Operators
 $reference=(Resolve-Path -LiteralPath (Join-Path $scratch "caddy-trace-$TraceRun/capture")).Path
 $trace=Get-Content -LiteralPath "$reference/trace.json" -Raw|ConvertFrom-Json -Depth 64
@@ -69,17 +76,33 @@ foreach($selected in $Stages) {
     if ($expected -gt 13422) {throw "The capture needs $expected tokens for $stage. The guarded CUDA flow allows 13422."}
     $side=if ($stage -in 'structure','shape512'){512}else{1024}
     $conditioning=$trace.parts|Where-Object name -eq "conditioning-$side"
+    $image="$reference/conditioning-$side.f32"
+    if ($ConditioningRun) {
+        $image=Join-Path $scratch "trace-condition-$ConditioningRun/conditioning-$side.f32"
+        $item=Get-Item -LiteralPath $image
+        if ($item.LinkType -or $item.Length -ne $conditioning.size -or
+            (Get-FileHash -LiteralPath $image).Hash -ne $conditioning.sha256) {throw 'Native encoder did not match the isolated inputs'}
+    }
+    if ($GridRun -and $stage -ne 'shape512') {throw 'Use -GridRun for shape512 only'}
     $out=Join-Path $folder $stage
-    $options=@('--stage',$stage,'--variant','turbo','--precision',$Precision,'--seed','42','--conditioning',"$reference/conditioning-$side.f32",'--output',$out,'--cuda')
+    $options=@('--stage',$stage,'--variant','turbo','--precision',$Precision,'--seed','42','--conditioning',$image,'--output',$out,'--cuda')
     if ($Operators -and $stage -eq 'structure') {$options+=@('--operators',$reference)}
     if ($experimental) { $options+=@('--evaluation',$Evaluation) }
     if ($AttentionStudy) { $options+='--attention-study' }
+    if ($WarpStudy) { $options+='--warp-study' }
     $maskHash=$null
     $shapeHash=$null
     if ($stage -ne 'structure') {
         $mask=if ($stage -eq 'shape512'){32}else{64}
-        $options+=@('--occupancy',"$reference/occupancy-$mask.u8")
+        $grid="$reference/occupancy-$mask.u8"
         $maskHash=($trace.parts|Where-Object name -eq "occupancy-$mask").sha256
+        if ($GridRun) {
+            $grid=Join-Path $scratch "trace-grid-$GridRun/occupancy-32.u8"
+            $item=Get-Item -LiteralPath $grid
+            if ($item.LinkType -or $item.Length -ne 32768 -or
+                (Get-FileHash -LiteralPath $grid).Hash -ne $maskHash) {throw 'Native grid does not match the isolated coordinates'}
+        }
+        $options+=@('--occupancy',$grid)
     }
     if ($stage -eq 'texture') {
         $options+=@('--shape',"$reference/shape1024.f32")
@@ -113,7 +136,8 @@ foreach($selected in $Stages) {
         if ($LASTEXITCODE) {throw "CUDA $stage $Precision exited $LASTEXITCODE"}
         $result=$result|ConvertFrom-Json -Depth 64
         if ($result.resumed_after -ne $after) {throw "Unexpected restored step in $stage"}
-        [ordered]@{Seconds=$timer.Elapsed.TotalSeconds;Admission=$admission;Receipt=$result}|
+        [ordered]@{Seconds=$timer.Elapsed.TotalSeconds;Admission=$admission;Receipt=$result;
+            ConditioningRun=$ConditioningRun;GridRun=$GridRun}|
             ConvertTo-Json -Depth 64|Set-Content -LiteralPath $record -Encoding utf8NoBOM
     }
     for ($i=1;$i -le $last;$i++) {Confirm-MeshTraceCheckpoint (Join-Path $out ('step-{0:d2}.json' -f $i)) $i}
@@ -121,6 +145,11 @@ foreach($selected in $Stages) {
         throw "Missing hardware receipt for completed $stage. Preserve the files and use a new run ID to measure this pass."
     }
     $saved=Get-Content -LiteralPath $record -Raw|ConvertFrom-Json -Depth 64
+    foreach ($selector in 'ConditioningRun','GridRun') {
+        $chosen=if ($selector -eq 'GridRun') {$GridRun} else {$ConditioningRun}
+        $recorded=if ($saved.PSObject.Properties[$selector]) {[string]$saved.$selector} else {''}
+        if ([string]$chosen -cne $recorded) {throw "Expected $selector '$recorded' for this measurement"}
+    }
     $report=$saved.Receipt
     if ($Operators -and $stage -eq 'structure') {
         $ops=$report.operators
@@ -140,6 +169,8 @@ foreach($selected in $Stages) {
             }
             if ($Evaluation -eq 'full-attention' -and $row.comparison.name -in 'self-heads','cross-heads' -and
                 $row.attention_backend -notin 'flash','efficient','cudnn') {throw 'Unexpected attention backend'}
+            if ($Evaluation -in 'warp','warp-mlp','warp-euler','warp-euler-fma' -and $row.comparison.name -in 'self-heads','cross-heads' -and
+                $row.attention_backend -ne 'warp-21') {throw 'Unexpected experimental kernel'}
             $number=if($index -lt 57){1}else{2+[Math]::Floor(($index-57)/3)}
             if ($row.step -ne $number -or $row.reference_batch -notin 1,2 -or
                 $row.image_slot -lt 0 -or $row.image_slot -ge $row.reference_batch -or
@@ -165,6 +196,19 @@ foreach($selected in $Stages) {
                 }
             }
         } elseif ($measurement.PSObject.Properties['attention_trials']) {throw 'Use -AttentionStudy to verify these results'}
+        if ($WarpStudy) {
+            if ($measurement.comparison.name -ne 'self-heads' -or $measurement.reference_attention_backend -ne 'flash' -or
+                ($measurement.warp_trials.Count -ne 64 -and !($CheckOnly -and $measurement.warp_trials.Count -eq 16)) -or $measurement.attention_inputs_equal -contains $false) {
+                throw 'The warp study requires identical attention operands and all variants'
+            }
+            for ($trial=0;$trial -lt $measurement.warp_trials.Count;$trial++) {
+                $entry=$measurement.warp_trials[$trial]
+                if ($entry.mode -ne $trial -or $entry.comparison.values -ne 1024 -or $entry.comparison.equal_values -gt 1024 -or
+                    ![double]::IsFinite($entry.comparison.rmse) -or $entry.activation_equal -isnot [bool]) {
+                    throw "Unexpected warp trial $trial"
+                }
+            }
+        } elseif ($measurement.PSObject.Properties['warp_trials']) {throw 'Use -WarpStudy to verify these results'}
         Write-Host 'Verified 90 synthetic structure observations. Exclude this run from benchmarks.'
     }
     $device=$report.gpu_stage

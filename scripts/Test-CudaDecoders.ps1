@@ -9,14 +9,31 @@ param(
     [Parameter(Mandatory,ParameterSetName='Caddy')][Parameter(Mandatory,ParameterSetName='Fixture')][string]$Reference,
     [ValidatePattern('^[a-zA-Z0-9_-]+$')][string]$Run=[guid]::NewGuid().ToString('N'),
     [switch]$Resume,
+    [switch]$Stream,
     [Parameter(ParameterSetName='Trace')][switch]$Cpu,
+    [Parameter(ParameterSetName='Trace')][ValidateSet('f32','bf16')][string]$Precision='f32',
+    [Parameter(ParameterSetName='Trace')][switch]$CacheNeighbors,
+    [Parameter(ParameterSetName='Trace')][ValidatePattern('^[a-zA-Z0-9_-]+$')][string]$LayerRun,
+    [Parameter(ParameterSetName='Trace')][ValidateSet('gather','wide','fixed','matrix','grid')][string]$Batch,
+    [Parameter(ParameterSetName='Trace')][switch]$TemporaryOutput,
     [switch]$CheckOnly
 )
 $ErrorActionPreference='Stop'
 Set-StrictMode -Version Latest
 $scratch=Join-Path (Split-Path $PSScriptRoot) '.scratch'
+if ($Cpu -and $Stream) {throw '-Stream requires CUDA'}
+if ($Precision -eq 'bf16' -and !$Stream){throw 'Select -Stream for a CUDA bf16 control'}
 $backend=if ($Cpu) {'cpu'}else{'cuda'}
-$folder=Join-Path $scratch "$backend-decoders-$Run"
+if ($CacheNeighbors -and !$Stream){throw 'Use -CacheNeighbors with -Stream'}
+$runRoot=& (Join-Path $PSScriptRoot 'Get-MeshTestRoot.ps1') -TemporaryOutput:$TemporaryOutput
+if ($Batch -and !$LayerRun){throw 'Use -Batch only with -LayerRun'}
+if ($LayerRun) {
+    if (!$CacheNeighbors -or $Precision -ne 'bf16'){throw 'Use -LayerRun with -CacheNeighbors and -Precision bf16'}
+    $null=& (Join-Path $PSScriptRoot 'Test-CaddyTrace.ps1') -Run $LayerRun -CheckOnly -DecoderLayers
+    $layers=(Get-Item -LiteralPath (Join-Path $scratch "caddy-trace-$LayerRun/capture")).FullName
+}
+$folder=Join-Path $runRoot "$backend-decoders-$Run"
+& (Join-Path $PSScriptRoot 'Assert-MeshTestSpace.ps1') -Destination $runRoot
 $mesh=& (Join-Path $PSScriptRoot 'Get-MeshDebugBinary.ps1')
 if ($PSCmdlet.ParameterSetName -ne 'Trace') { $Reference=(Resolve-Path -LiteralPath $Reference).Path }
 if ($PSCmdlet.ParameterSetName -eq 'Fixture') {
@@ -83,13 +100,19 @@ foreach ($stage in 'cascade','surface','texture') {
         if ($CheckOnly -or (Test-Path -LiteralPath $destination)) {throw "Missing complete $stage receipt. Choose another run for an interrupted decoder."}
         if ((Get-CimInstance -ClassName Win32_OperatingSystem).FreePhysicalMemory -lt 14MB) {throw 'Need 14 GiB host RAM'}
         $admission=$null
-        $options=@('--target',$stage,'--occupancy',$mask[0],'--latent',$latent[0],'--precision','f32','--output',$destination)
+        $options=@('--target',$stage,'--occupancy',$mask[0],'--latent',$latent[0],'--precision',$Precision,'--output',$destination)
         if ($Cpu) {
             if ($env:CUDA_VISIBLE_DEVICES -cne '-1') {throw 'The CPU test requires a private GPU-disabled shell'}
             Write-Host "Measuring $stage on CPU with one thread and float32"
         } else {
             $admission=& (Join-Path $PSScriptRoot 'Assert-MeshCudaAdmission.ps1') -Executable $mesh -Stage "decode-$stage"
             $options+='--cuda'
+            if ($Stream) { $options+='--stream' }
+            if ($CacheNeighbors) { $options+='--cache-neighbors' }
+            if ($LayerRun -and $stage -ne 'cascade') {
+                $options+='--layer-reference',$layers
+                if ($Batch) {$options+='--batch',$Batch}
+            }
             Write-Host "Measuring $stage with $($admission.free_mib) MiB free"
         }
         if ($stage -eq 'texture') {$options+=@('--guide',(Join-Path $folder 'surface/subdivisions.bin'))}
@@ -104,13 +127,41 @@ foreach ($stage in 'cascade','surface','texture') {
     $saved=Get-Content -LiteralPath $receipt -Raw|ConvertFrom-Json -Depth 40
     $record=Get-Content -LiteralPath (Join-Path $destination 'decode.json') -Raw|ConvertFrom-Json -Depth 32
     if (($record|ConvertTo-Json -Depth 32 -Compress) -cne ($saved.Report|ConvertTo-Json -Depth 32 -Compress) -or
-        $record.target -ne $stage -or $record.precision -ne 'f32' -or $record.latent_sha256 -ne $latent[1] -or
+        $record.target -ne $stage -or $record.precision -ne $Precision -or $record.latent_sha256 -ne $latent[1] -or
         $record.occupancy_sha256 -ne $mask[1]) {throw "Inconsistent $stage receipt"}
+    $measured=$record.PSObject.Properties['layers']
+    if ($LayerRun -and $stage -ne 'cascade') {
+        if (!$measured -or $measured.Value.Count -ne 204){throw "Missing $stage decoder layer comparisons"}
+        $consistent=@($measured.Value|Where-Object matches).Count
+        Write-Host "$stage matched $consistent / 204 reference digests"
+    } elseif ($measured) {throw "Unexpected layer instrumentation"}
+    $copy=$record.PSObject.Properties['cached_source_bytes']
+    $bound=if($stage -eq 'cascade'){64MB}else{448MB}
+    if (($CacheNeighbors -and (!$copy -or $copy.Value -le 0 -or $copy.Value -gt $bound)) -or (!$CacheNeighbors -and $copy)) {
+        throw "Unexpected source cache size in $stage"
+    }
+    $selection=$record.PSObject.Properties['batch']
+    $expectedPage=2048
+    if ($Batch -and $stage -ne 'cascade') {
+        if (!$selection -or $selection.Value -ne $Batch) {throw "Unexpected matrix batching in $stage"}
+        $expectedPage=switch ($Batch) { 'grid' {3670016} 'matrix' {1048576} default {155344} }
+    } elseif ($selection) {throw "Unexpected batching control in $stage"}
+    $paged=$record.PSObject.Properties['host_page_rows']
+    if (($Stream -and (!$paged -or $paged.Value -ne $expectedPage)) -or (!$Stream -and $paged)) {
+        throw "Unexpected decoder page control in $stage"
+    }
+    foreach ($name in $record.files.PSObject.Properties.Name) {
+        if ($name -notmatch '^[a-zA-Z0-9_-]+\.[a-z0-9]+$') {throw 'Unexpected decoder file name'}
+        $output=Get-Item -LiteralPath (Join-Path $destination $name)
+        if ($output.LinkType -or $output.Length -gt 300MB -or (Get-FileHash -LiteralPath $output.FullName).Hash -ne $record.files.$name) {
+            throw "Invalid saved $stage artifact"
+        }
+    }
     $reserved=$null
     if ($Cpu) {
         if ($record.gpu_stage -or $saved.Admission) {throw "Unexpected GPU in $stage CPU receipt"}
     } else {
-        & (Join-Path $PSScriptRoot 'Assert-MeshCudaReport.ps1') -Device $record.gpu_stage -Admission $saved.Admission
+        & (Join-Path $PSScriptRoot 'Assert-MeshCudaReport.ps1') -Device $record.gpu_stage -Admission $saved.Admission -RequireLimit:$Stream
         if ($record.gpu_stage.stage -ne "Decode$stage" -or
             $record.gpu_stage.peak_reserved_bytes -le 0 -or $record.gpu_stage.peak_reserved_bytes -gt 12GB -or
             $record.gpu_stage.incremental_reserved_bytes -ne $record.gpu_stage.peak_reserved_bytes -or
@@ -135,6 +186,18 @@ if ($PSCmdlet.ParameterSetName -eq 'Trace') {
         elseif ($right[$i]) {$nativeOnly++}
     }
     [pscustomobject]@{Common=$common;ReferenceOnly=$referenceOnly;NativeOnly=$nativeOnly;Exact=($nativeOnly+$referenceOnly -eq 0)}
+    if ($hash.ContainsKey('cells')) {
+        $comparison=& $mesh --output-format json model compare --capture $root --surface (Join-Path $folder 'surface') --appearance (Join-Path $folder 'texture')
+        if ($LASTEXITCODE) {throw 'Could not align decoder arrays'}
+        $row=$comparison|ConvertFrom-Json -Depth 32
+        if ($row.reference_device -ne 'cuda' -or $row.native_precision -ne $Precision -or $row.matching_latents -ne 'both') {
+            throw 'Unexpected capture or input precision'
+        }
+        $path=Join-Path $folder 'comparison.json'
+        if (!$CheckOnly -and !(Test-Path -LiteralPath $path)) {$comparison|Set-Content -LiteralPath $path -Encoding utf8NoBOM}
+        Write-Host "Recorded strict decoder verdict $($row.passed). Mismatched decisions $($row.bit_differences -join ', '), diagonals $($row.changed_diagonal_pairs)"
+        $row
+    }
     Write-Host "Used reference latents and masks. Compare the exported appearance independently in $folder"
     return
 }

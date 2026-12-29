@@ -3,6 +3,8 @@ use super::GpuStageMemory;
 use super::JobId;
 use super::Task;
 use crate::asset::Inspection;
+use crate::reconstruction::ExportTiming;
+use crate::reconstruction::PostprocessReport;
 use facet::Facet;
 use std::collections::BTreeMap;
 use std::path::PathBuf;
@@ -29,7 +31,18 @@ pub struct JobResult {
     pub gpu_stages: Vec<GpuStageMemory>,
     pub worker_ms: Option<u64>,
     pub warm: Option<bool>,
-    /// True when only export settings changed for the last resident CPU generation.
+    /// True when only export settings changed for the last resident native generation.
     #[facet(default)]
     pub reused_decode: Option<bool>,
+    /// True when the native exporter verified and reused the geometry index.
+    #[facet(default, skip_serializing_if = Option::is_none)]
+    pub reused_index: Option<bool>,
+    /// True when the native exporter skipped extraction and reduction.
+    #[facet(default, skip_serializing_if = Option::is_none)]
+    pub reused_surface: Option<bool>,
+    #[facet(default, skip_serializing_if = Option::is_none)]
+    pub postprocess: Option<PostprocessReport>,
+    /// Timings within native GLB export. These intervals are already included in `stage_seconds`.
+    #[facet(default, skip_serializing_if = Option::is_none)]
+    pub export_timing: Option<ExportTiming>,
 }

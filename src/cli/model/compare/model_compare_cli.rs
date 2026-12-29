@@ -21,6 +21,9 @@ pub struct ModelCompareArgs {
     /// Binary detail or fixture packet from the isolated CPU comparison.
     #[facet(args::named)]
     pub reference: Option<String>,
+    /// Synthetic CUDA trace directory made by model trace --capture decoders.
+    #[facet(args::named)]
+    pub capture: Option<String>,
     /// Alternatively, use the saved surface directory of another native run.
     #[facet(args::named)]
     pub peer_surface: Option<String>,
@@ -33,11 +36,19 @@ impl ModelCompareArgs {
     pub(crate) fn invoke(self, cancel: &CancellationScope) -> Result<CliOutput> {
         let surface = self.surface.as_ref();
         let appearance = self.appearance.as_ref();
-        let result = match (self.reference, self.peer_surface, self.peer_appearance) {
-            (Some(packet), None, None) => {
+        let result = match (
+            self.reference,
+            self.capture,
+            self.peer_surface,
+            self.peer_appearance,
+        ) {
+            (None, Some(root), None, None) => {
+                DecodeComparison::captured(surface, appearance, root.as_ref(), cancel)?
+            }
+            (Some(packet), None, None, None) => {
                 DecodeComparison::read(surface, appearance, packet.as_ref(), cancel)?
             }
-            (None, Some(peer), Some(texture)) => DecodeComparison::peers(
+            (None, None, Some(peer), Some(texture)) => DecodeComparison::peers(
                 surface,
                 appearance,
                 peer.as_ref(),
@@ -46,7 +57,7 @@ impl ModelCompareArgs {
             )?,
             _ => {
                 bail!(
-                    "Provide either --reference alone or both --peer-surface and --peer-appearance"
+                    "Choose --capture, --reference, or both --peer-surface and --peer-appearance"
                 );
             }
         };

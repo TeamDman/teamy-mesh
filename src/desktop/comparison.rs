@@ -75,7 +75,7 @@ fn choose(ui: &mut Ui, frame: &Frame, commands: &mut Vec<Command>) {
             let short = job.id.to_string().chars().take(7).collect::<String>();
             let text = format!(
                 "Revision {short}   ·   {} triangles",
-                result.inspection.triangles
+                super::theme::count(result.inspection.triangles)
             );
             if ui
                 .selectable_label(false, text)
@@ -186,6 +186,7 @@ fn caption(ui: &Ui, rect: Rect, peer: &Comparison, frame: &Frame) {
             name,
         ),
     ] {
+        let triangles = super::theme::count(triangles);
         let text = if wide {
             format!("{side}   {}  ·  {triangles} tris", short_name(&title))
         } else {

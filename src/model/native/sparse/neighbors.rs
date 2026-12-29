@@ -1,8 +1,10 @@
 use super::super::cuda_pass::CudaPass;
+use super::access::Access;
 use super::grid::Grid;
+use super::grid_index::GridIndex;
+use super::layers::PAGE;
 use eyre::Result;
 use eyre::ensure;
-use std::collections::HashMap;
 use tch::Device;
 use tch::Kind;
 use tch::Tensor;
@@ -14,11 +16,7 @@ use teamy_cancellation::CancellationScope;
 pub(super) struct Neighbors(Tensor);
 
 impl Neighbors {
-    fn tile(
-        chunk: &[[u16; 3]],
-        lookup: &HashMap<[u16; 3], i32>,
-        cancel: &CancellationScope,
-    ) -> Result<Tensor> {
+    fn tile(chunk: &[[u16; 3]], lookup: &GridIndex, cancel: &CancellationScope) -> Result<Tensor> {
         let mut table = vec![-1_i32; chunk.len() * 27];
         for (row, &point) in chunk.iter().enumerate() {
             if row % 512 == 0 {
@@ -30,7 +28,7 @@ impl Neighbors {
                     for dz in 0..3 {
                         // u16::MAX is never a coordinate. A missing neighbor stays -1.
                         let coord = [x.wrapping_add(dx), y.wrapping_add(dy), z.wrapping_add(dz)];
-                        if let Some(&index) = lookup.get(&coord) {
+                        if let Some(&index) = lookup.get(coord) {
                             table[row * 27 + usize::from(dx * 9 + dy * 3 + dz)] = index;
                         }
                     }
@@ -58,7 +56,7 @@ impl Neighbors {
         features: &Tensor,
         weight: &Tensor,
         bias: &Tensor,
-        pass: Option<&CudaPass>,
+        access: &Access<'_>,
         cancel: &CancellationScope,
         mut emit: impl FnMut(i64, Tensor) -> Result<()>,
     ) -> Result<()> {
@@ -80,12 +78,22 @@ impl Neighbors {
         let bias = bias.f_to_kind(kind)?;
         let lookup = grid.index(cancel)?;
         let mut start = 0;
-        for chunk in grid.xyz.chunks(4096) {
-            CudaPass::tile(pass, start / 4096, cancel)?;
+        let source = access.source(features, cancel)?;
+        let page = if features.device() == weight.device() {
+            4096
+        } else {
+            PAGE
+        };
+        let page = access.gather_rows(channels, page)?;
+        for chunk in grid.xyz.chunks(usize::try_from(page)?) {
+            CudaPass::tile(access.gpu, start / page, cancel)?;
             let table = Self::tile(chunk, &lookup, cancel)?;
-            let gathered = Self::gather(features, &table)?;
+            let gathered = Self::gather(&source, &table)?;
             cancel.bail_if_cancelled()?;
-            let result = gathered.f_matmul(&filter)?.f_add(&bias)?;
+            let result = gathered
+                .f_to_device(weight.device())?
+                .f_matmul(&filter)?
+                .f_add(&bias)?;
             emit(start, result)?;
             start += i64::try_from(chunk.len())?;
         }
@@ -111,10 +119,10 @@ impl Neighbors {
         features: &Tensor,
         weight: &Tensor,
         bias: &Tensor,
-        pass: Option<&CudaPass>,
+        access: &Access<'_>,
         cancel: &CancellationScope,
     ) -> Result<Tensor> {
-        self.project(features, weight, bias, None, pass, cancel)
+        self.project(features, weight, bias, None, access, cancel)
     }
 
     /// Apply the subdivision gather inside each parent tile. Avoid materializing
@@ -125,7 +133,7 @@ impl Neighbors {
         weight: &Tensor,
         bias: &Tensor,
         children: Option<&[i32]>,
-        pass: Option<&CudaPass>,
+        access: &Access<'_>,
         cancel: &CancellationScope,
     ) -> Result<Tensor> {
         cancel.bail_if_cancelled()?;
@@ -162,23 +170,32 @@ impl Neighbors {
         };
         let output = Tensor::f_zeros(dims, (kind, features.device()))?;
         let mut cursor = 0_usize;
-        // At most 512 rows for the widest 1024→4096 projection. The temporary
+        // Normally 512 rows for the widest 1024→4096 projection. The temporary
         // matrix and time between cancellation checks stay bounded at each level.
-        let chunk = (524_288 / channels).clamp(1, 4096);
+        let source = access.source(features, cancel)?;
+        let page = if features.device() == weight.device() {
+            4096
+        } else {
+            PAGE
+        };
+        let chunk = access.gather_rows(channels, (524_288 / channels).clamp(1, page))?;
         let mut offset = 0;
         while offset < rows {
-            CudaPass::tile(pass, offset / chunk, cancel)?;
+            CudaPass::tile(access.gpu, offset / chunk, cancel)?;
             let n = (rows - offset).min(chunk);
             let table = self.0.f_narrow(0, offset, n)?;
-            let gathered = Self::gather(features, &table)?;
+            let gathered = Self::gather(&source, &table)?;
             cancel.bail_if_cancelled()?;
-            let result = gathered.f_matmul(&transposed)?.f_add(&bias)?;
+            let result = gathered
+                .f_to_device(weight.device())?
+                .f_matmul(&transposed)?
+                .f_add(&bias)?;
             if let Some(ids) = children {
                 let end = ids.partition_point(|&id| i64::from(id) < (offset + n) * 8);
                 if end > cursor {
                     let active = Tensor::f_from_slice(&ids[cursor..end])?
                         .f_sub_scalar(offset * 8)?
-                        .f_to_device(features.device())?;
+                        .f_to_device(result.device())?;
                     let selected = result
                         .f_reshape([-1, out / 8])?
                         .f_index_select(0, &active)?;
@@ -221,8 +238,13 @@ mod tests {
                 .f_reshape([3, 3, 3, 3, 2])?;
             let bias = Tensor::f_from_slice(&[3_f32, -2., 0.125])?;
             let features = Tensor::f_arange(12, opts)?.f_cos()?.f_reshape([6, 2])?;
-            let sparse =
-                Neighbors::new(&grid, &scope)?.conv(&features, &kernel, &bias, None, &scope)?;
+            let sparse = Neighbors::new(&grid, &scope)?.conv(
+                &features,
+                &kernel,
+                &bias,
+                &Access::default(),
+                &scope,
+            )?;
             let rows = Tensor::f_from_slice(&[13_i64, 0, 21, 26, 10, 8])?;
             let input = Tensor::f_zeros([27, 2], opts)?
                 .f_index_copy(0, &rows, &features)?
@@ -262,15 +284,20 @@ mod tests {
                 .f_cos()?
                 .f_reshape([4311, 2])?;
             let bias = Tensor::f_from_slice(&[3_f32, -2., 0.125])?;
-            let expected =
-                Neighbors::new(&grid, &scope)?.conv(&features, &kernel, &bias, None, &scope)?;
+            let expected = Neighbors::new(&grid, &scope)?.conv(
+                &features,
+                &kernel,
+                &bias,
+                &Access::default(),
+                &scope,
+            )?;
             let mut seen = 0;
             Neighbors::stream(
                 &grid,
                 &features,
                 &kernel,
                 &bias,
-                None,
+                &Access::default(),
                 &scope,
                 |start, rows| {
                     assert_eq!(start, seen);
@@ -303,13 +330,13 @@ mod tests {
             let b = Tensor::f_arange(16, options)?;
             let keep = [0_i32, 1, 7, 9, 32766, 65536, 65598];
             let full = neighbors
-                .conv(&x, &w, &b, None, &scope)?
+                .conv(&x, &w, &b, &Access::default(), &scope)?
                 .f_reshape([-1, 2])?
                 .f_index_select(0, &Tensor::f_from_slice(&keep)?)?;
-            let tiled = neighbors.project(&x, &w, &b, Some(&keep), None, &scope)?;
+            let tiled = neighbors.project(&x, &w, &b, Some(&keep), &Access::default(), &scope)?;
             assert!(full.f_equal(&tiled)?);
             let _ = neighbors
-                .project(&x, &w, &b, Some(&[8, 7]), None, &scope)
+                .project(&x, &w, &b, Some(&[8, 7]), &Access::default(), &scope)
                 .expect_err("order");
             Ok(())
         })

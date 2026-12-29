@@ -3,6 +3,7 @@ pub mod cache;
 mod camera_args;
 pub mod capabilities;
 pub mod config;
+pub mod cutout;
 pub mod export;
 pub mod facet_shape;
 pub mod global_args;
@@ -39,6 +40,7 @@ use teamy_cancellation::CancellationScope;
 /// Environment variables:
 /// - `TEAMY_MESH_HOME` overrides the resolved application home directory.
 /// - `TEAMY_MESH_CACHE` overrides the resolved cache directory.
+/// - `TEAMY_MESH_GPU_COORDINATOR_DIR` adds another local GPU reservation directory.
 /// - `RUST_LOG` provides a tracing filter when `--log-filter` is omitted.
 #[derive(Facet, Arbitrary, Debug)]
 pub struct Cli {
@@ -100,6 +102,8 @@ pub enum Command {
     Home(HomeArgs),
     /// Inspect a textured GLB and audit its topology.
     Inspect(InspectArgs),
+    /// Remove an edge-connected solid background from a PNG.
+    Cutout(cutout::CutoutArgs),
     /// Crop and composite the image for a conditioning pass in native Rust.
     Prepare(prepare::PrepareArgs),
     /// Render a GLB or intermediate occupancy grid as a PNG on CPU.
@@ -124,6 +128,7 @@ impl Command {
             Command::Studio(args) => args.invoke(cancellation),
             Command::Cache(args) => args.invoke(),
             Command::Home(args) => args.invoke(),
+            Command::Cutout(args) => args.invoke(cancellation),
             Command::Prepare(args) => args.invoke(cancellation),
             Command::Inspect(args) => args.invoke(cancellation),
             Command::Preview(args) => args.invoke(cancellation),

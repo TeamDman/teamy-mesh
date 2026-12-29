@@ -1,7 +1,6 @@
 use crate::file_io;
 use crate::model::DecodeReport;
 use crate::model::DecodeTarget;
-use crate::model::Precision;
 use crate::model::Role;
 use eyre::Result;
 use eyre::ensure;
@@ -31,13 +30,13 @@ impl<'a> SavedPair<'a> {
         for (report, role) in [(&shape, Role::Shape), (&paint, Role::Texture)] {
             let expected = &report.weights.expected_sha256;
             ensure!(
-                report.precision == Precision::F32
+                report.precision == shape.precision
                     && report.weights.role == role
                     && report.weights.verified_sha256.as_ref() == Some(expected)
                     && [expected, &report.latent_sha256]
                         .into_iter()
                         .all(|s| s.len() == 64 && s.bytes().all(|byte| byte.is_ascii_hexdigit())),
-                "Missing f32 decoder provenance for {}",
+                "Missing or mismatched decoder provenance for {}",
                 role.name()
             );
         }

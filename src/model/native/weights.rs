@@ -1,21 +1,27 @@
+use super::cuda_pass::CudaPass;
 use super::projection::Projection;
+use super::session_weights;
 use crate::model::Role;
 use crate::model::TensorInfo;
 use crate::model::WeightReport;
 use crate::model::index::Index;
 use crate::sdk::Configuration;
+use crate::sdk::EtaBasis;
 use crate::sdk::Progress;
 use eyre::Result;
 use eyre::ensure;
 use eyre::eyre;
 use std::collections::HashMap;
+use std::time::Duration;
+use std::time::Instant;
+use tch::Device;
 use tch::Kind;
 use tch::Tensor;
 use teamy_cancellation::CancellationScope;
 
 pub(super) struct Weights {
     pub(super) report: WeightReport,
-    tensors: HashMap<String, Tensor>,
+    pub(super) tensors: HashMap<String, Tensor>,
 }
 
 impl Weights {
@@ -24,7 +30,7 @@ impl Weights {
         role: Role,
         prefix: &str,
         mut observe: impl FnMut(&Progress),
-        pass: Option<&super::cuda_pass::CudaPass>,
+        pass: Option<&CudaPass>,
         cancel: &CancellationScope,
     ) -> Result<Self> {
         if pass.is_none() {
@@ -44,6 +50,9 @@ impl Weights {
             let Some(name) = info.name.strip_prefix(prefix) else {
                 return Ok(());
             };
+            if role == Role::Turbo && prefix.is_empty() && tensors.len().is_multiple_of(32) {
+                session_weights::check_read_memory()?;
+            }
             let dims = info
                 .shape
                 .iter()
@@ -100,19 +109,77 @@ impl Weights {
         Ok(())
     }
 
+    fn tensor_bytes(t: &Tensor) -> Result<u64> {
+        Ok(u64::try_from(
+            t.numel()
+                .checked_mul(t.f_kind()?.elt_size_in_bytes())
+                .ok_or_else(|| eyre!("Tensor payload overflow"))?,
+        )?)
+    }
+
+    pub(super) fn payload_bytes(&self) -> Result<u64> {
+        self.tensors.values().try_fold(0u64, |sum, t| {
+            sum.checked_add(Self::tensor_bytes(t)?)
+                .ok_or_else(|| eyre!("Parameter size overflow"))
+        })
+    }
+
     pub(super) fn move_to_cuda(
         &mut self,
-        pass: &mut super::cuda_pass::CudaPass,
+        pass: &mut CudaPass,
         cancel: &CancellationScope,
     ) -> Result<()> {
+        self.upload(pass, false, |_| {}, cancel)?;
+        Ok(())
+    }
+
+    pub(super) fn upload(
+        &mut self,
+        pass: &mut CudaPass,
+        cached: bool,
+        mut observe: impl FnMut(&Progress),
+        cancel: &CancellationScope,
+    ) -> Result<u64> {
+        cancel.bail_if_cancelled()?;
+        let started = Instant::now();
+        let total = self.payload_bytes()?;
+        let mut progress = Progress {
+            phase: if cached {
+                "Uploading verified host parameters"
+            } else {
+                "Uploading parameters"
+            }
+            .into(),
+            bytes_total: Some(total),
+            items_total: Some(u64::try_from(self.tensors.len())?),
+            eta_basis: EtaBasis::Bytes,
+            ..Progress::default()
+        };
+        observe(&progress);
+        let mut last = started;
         for (i, tensor) in self.tensors.values_mut().enumerate() {
             cancel.bail_if_cancelled()?;
-            if i % 32 == 0 {
+            if i.is_multiple_of(32) {
                 pass.monitor(cancel)?;
             }
-            *tensor = tensor.f_to_device(tch::Device::Cuda(0))?;
+            let bytes = Self::tensor_bytes(tensor)?;
+            *tensor = tensor.f_to_device(Device::Cuda(0))?;
+            progress.items_done += 1;
+            progress.bytes_done += bytes;
+            if last.elapsed() >= Duration::from_millis(250) {
+                progress.measure(started.elapsed());
+                observe(&progress);
+                last = Instant::now();
+            }
         }
-        Ok(())
+        pass.block(cancel)?;
+        ensure!(
+            progress.bytes_done == total,
+            "Incomplete device parameter transfer"
+        );
+        progress.measure(started.elapsed());
+        observe(&progress);
+        Ok(total)
     }
 
     pub(super) fn len(&self) -> usize {

@@ -7,6 +7,7 @@ use crate::asset::SourceImage;
 use crate::asset::encode_png;
 use crate::file_io;
 use crate::preview;
+use crate::preview::Samples;
 use crate::sdk::Client;
 use crate::sdk::replace;
 use crate::sdk::take_lease;
@@ -47,6 +48,12 @@ use std::time::Instant;
 use teamy_cancellation::CancellationScope;
 use uuid::Uuid;
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum RenderMode {
+    Final,
+    Motion,
+}
+
 /// All file reads, request dispatch, model rendering and PNG encoding happen off the UI thread.
 pub(super) struct Owner {
     pub frame: Frame,
@@ -57,6 +64,7 @@ pub(super) struct Owner {
     asset: Option<Asset>,
     peer: Option<Asset>,
     closing: bool,
+    refine: Option<Instant>,
 }
 fn texture(img: &RgbaImage) -> Arc<ColorImage> {
     Arc::new(ColorImage::from_rgba_unmultiplied(
@@ -111,6 +119,7 @@ impl Owner {
             geometry: options.geometry,
             state: snapshot,
             inspection: None,
+            pair: None,
             volume: None,
             comparison: None,
             error: None,
@@ -132,8 +141,9 @@ impl Owner {
             asset: None,
             peer: None,
             closing: false,
+            refine: None,
         };
-        if let Err(error) = this.load(true, cancel) {
+        if let Err(error) = this.load(true, RenderMode::Final, cancel) {
             this.frame.window.error = Some(format!("{error:#}"));
         }
         this.persist()?;
@@ -150,7 +160,12 @@ impl Owner {
         Ok(())
     }
 
-    fn load(&mut self, replace_files: bool, cancel: &CancellationScope) -> Result<()> {
+    fn load(
+        &mut self,
+        replace_files: bool,
+        mode: RenderMode,
+        cancel: &CancellationScope,
+    ) -> Result<()> {
         let tab = self.frame.window.state.studio.current();
         if replace_files {
             self.frame.model = None;
@@ -159,9 +174,20 @@ impl Owner {
             self.peer = None;
             self.frame.maps = [None, None];
             self.frame.window.inspection = None;
+            self.frame.window.pair = None;
             self.frame.window.volume = None;
             self.asset = None;
             self.frame.input = None;
+            if tab.page == Page::Cutout {
+                if let Some(draft) = &tab.cutout {
+                    let cutout = draft.render(cancel)?;
+                    self.frame.input =
+                        Some(thumbnail(&DynamicImage::ImageRgba8(cutout.original), 960));
+                    self.frame.model =
+                        Some(thumbnail(&DynamicImage::ImageRgba8(cutout.result), 960));
+                }
+                return Ok(());
+            }
             if let Some(path) = &tab.resource.image {
                 let image = SourceImage::open(path, cancel)?;
                 self.frame.input = Some(thumbnail(&DynamicImage::ImageRgba8(image.rgba), 512));
@@ -185,19 +211,13 @@ impl Owner {
                     self.frame.window.volume = Some(grid.receipt().clone());
                     self.asset = Some(grid.geometry);
                 }
-            } else if let Some(path) = &tab.resource.glb {
-                let asset = if let Some(id) = &tab.resource.job {
-                    let result = self.client.result(id)?;
-                    let bytes = file_io::read(&self.client.retained_path(&result)?, cancel)?;
-                    ensure!(
-                        file_io::digest(&bytes, cancel)? == result.sha256,
-                        "Stored revision failed its digest check"
-                    );
-                    Asset::decode(&bytes, cancel)?
+            } else if tab.resource.glb.is_some() {
+                let (asset, extended) = tab.open_glb(&self.client, cancel)?;
+                self.frame.window.inspection = Some(if extended || tab.page == Page::Overlaps {
+                    asset.inspect_overlaps(|_| {}, cancel)?
                 } else {
-                    Asset::open(path, cancel)?
-                };
-                self.frame.window.inspection = Some(asset.inspect(cancel)?);
+                    asset.inspect(cancel)?
+                });
                 self.frame.maps = asset
                     .maps()
                     .map(|img| Some(thumbnail(&DynamicImage::ImageRgb8(img.clone()), 768)));
@@ -207,8 +227,32 @@ impl Owner {
                 }
             }
         }
+        if tab.page == Page::Overlaps {
+            self.frame.window.pair = tab
+                .pair
+                .map(|faces| {
+                    self.asset
+                        .as_ref()
+                        .ok_or_else(|| eyre!("Open a GLB first"))?
+                        .overlap_pair(faces)
+                })
+                .transpose()?;
+            // The detail projects the six original corners directly.
+            return Ok(());
+        }
         if let Some(asset) = &self.asset {
-            let img = preview::render(asset, tab.camera, [768, 768], cancel)?;
+            let mut camera = tab.camera;
+            let size = if mode == RenderMode::Motion {
+                ensure!(
+                    self.peer.is_none() && !replace_files,
+                    "Only single-view motion supports a draft"
+                );
+                camera.samples = Samples::One;
+                [320, 320]
+            } else {
+                [768, 768]
+            };
+            let img = preview::render(asset, camera, size, cancel)?;
             if let Some(peer) = &self.peer {
                 let right = preview::render(peer, tab.camera, [768, 768], cancel)?;
                 self.frame.window.comparison =
@@ -219,7 +263,34 @@ impl Owner {
         }
         Ok(())
     }
+    fn refine_idle(&mut self, cancel: &CancellationScope) -> bool {
+        if self
+            .refine
+            .is_none_or(|t| t.elapsed() < Duration::from_millis(180))
+        {
+            return false;
+        }
+        if let Err(error) = self.settle(cancel) {
+            self.frame.window.error = Some(format!("Unable to refine view. {error:#}"));
+        }
+        true
+    }
+    fn settle(&mut self, cancel: &CancellationScope) -> Result<bool> {
+        if self.refine.take().is_none() {
+            return Ok(false);
+        }
+        self.load(false, RenderMode::Final, cancel)?;
+        Ok(true)
+    }
     fn edit(&mut self, action: Action, cancel: &CancellationScope) -> Result<()> {
+        self.edit_mode(action, RenderMode::Final, cancel)
+    }
+    fn edit_mode(
+        &mut self,
+        action: Action,
+        mode: RenderMode,
+        cancel: &CancellationScope,
+    ) -> Result<()> {
         let mut next = self.frame.window.state.studio.clone();
         let force = matches!(action, Action::Refresh);
         let camera_only = matches!(action, Action::Camera(_));
@@ -232,12 +303,21 @@ impl Owner {
         } else {
             studio::snapshot(&self.client, next, notice, cancel)?
         };
-        self.present(state, force, cancel)
+        self.present_mode(state, force, mode, cancel)
     }
 
     /// Keep the last good resource until both the preview and persisted
     /// selection are ready. A failed refresh will then retry the same result.
     fn present(&mut self, state: Snapshot, force: bool, cancel: &CancellationScope) -> Result<()> {
+        self.present_mode(state, force, RenderMode::Final, cancel)
+    }
+    fn present_mode(
+        &mut self,
+        state: Snapshot,
+        force: bool,
+        mode: RenderMode,
+        cancel: &CancellationScope,
+    ) -> Result<()> {
         let old = self.frame.window.state.studio.current();
         let current = state.studio.current();
         let other_changed = match (old.displayed_comparison(), current.displayed_comparison()) {
@@ -248,9 +328,19 @@ impl Owner {
         let replace_files = force
             || other_changed
             || old.resource != current.resource
+            || (old.page == Page::Cutout) != (current.page == Page::Cutout)
+            || old.cutout != current.cutout
+            || (old.page == Page::Overlaps) != (current.page == Page::Overlaps)
             || (old.page == Page::Volume) != (current.page == Page::Volume)
             || self.frame.window.state.displayed_grid() != state.displayed_grid();
-        let redraw = replace_files || old.camera != current.camera;
+        let redraw = replace_files
+            || old.camera != current.camera
+            || (current.page == Page::Overlaps && old.pair != current.pair);
+        let mode = if replace_files || self.peer.is_some() || self.asset.is_none() {
+            RenderMode::Final
+        } else {
+            mode
+        };
         let before = self.frame.clone();
         let previous = if replace_files {
             (self.asset.take(), self.peer.take())
@@ -261,7 +351,7 @@ impl Owner {
         self.frame.window.error = None;
         let result = (|| -> Result<()> {
             if redraw {
-                self.load(replace_files, cancel)?;
+                self.load(replace_files, mode, cancel)?;
             }
             cancel.bail_if_cancelled()?;
             self.persist()
@@ -271,6 +361,8 @@ impl Owner {
             if replace_files {
                 (self.asset, self.peer) = previous;
             }
+        } else if redraw {
+            self.refine = (mode == RenderMode::Motion).then(Instant::now);
         }
         result
     }
@@ -373,7 +465,15 @@ impl Owner {
                 tx.send(Effect::Resize(size))
                     .map_err(|error| eyre!("Window closed: {error}"))?;
             }
-            Operation::Capture => self.screenshot(png, tx, ctx, cancel)?,
+            Operation::Capture => {
+                // External CLI actions can land between periodic window updates.
+                // Refresh before refining so the pixels and receipt refer to the same job.
+                let changed = self.refresh(cancel)?;
+                if self.settle(cancel)? || changed {
+                    self.publish(ctx, tx)?;
+                }
+                self.screenshot(png, tx, ctx, cancel)?;
+            }
             Operation::Close => self.closing = true,
             Operation::Show | Operation::Hide => {
                 ensure!(
@@ -418,6 +518,11 @@ impl Owner {
                     studio::change_worker(&client, start, scope).map(str::to_owned)
                 })?);
                 self.frame.window.error = None;
+            }
+            // Give local camera gestures an immediate image. External actions
+            // and comparison metrics always use the exact requested samples.
+            Command::Edit(action @ Action::Camera(_)) => {
+                self.edit_mode(action, RenderMode::Motion, cancel)?;
             }
             Command::Edit(action) => self.edit(action, cancel)?,
             Command::Pick(picker) => {
@@ -492,6 +597,7 @@ impl Owner {
             if self.closing || cancel.is_cancelled() {
                 break;
             }
+            changed |= self.refine_idle(cancel);
             if checked.elapsed()
                 >= Duration::from_millis(if self.frame.window.state.worker.running {
                     550
@@ -566,6 +672,7 @@ mod tests {
             geometry: Geometry::default(),
             state,
             inspection: None,
+            pair: None,
             volume: None,
             comparison: None,
             error: None,
@@ -591,9 +698,47 @@ mod tests {
             asset: None,
             peer: None,
             closing: false,
+            refine: None,
         };
         owner.persist()?;
         Ok((owner, root))
+    }
+
+    #[test]
+    fn orbit_is_coarse_until_settled_without_mutating_the_saved_camera() -> Result<()> {
+        use crate::preview::Samples;
+        use crate::preview::Shading;
+        CancellationToken::new().with_scope(|scope| -> Result<()> {
+            let (mut owner, root) = fixture(&scope)?;
+            let mut mask = vec![0; 32 * 32 * 32];
+            mask[121] = 1;
+            let path = root.path().join("occupancy-32.u8");
+            fs::write(&path, mask)?;
+            let mut next = owner.frame.window.state.clone();
+            next.studio.tab().resource.volume = Some(path);
+            next.studio.tab().navigate(Page::Volume);
+            next.studio.tab().camera.shading = Shading::Clay;
+            next.studio.tab().camera.samples = Samples::Four;
+            owner.present(next, false, &scope)?;
+            let tab = owner.frame.window.state.studio.current();
+            let mut camera = tab.camera;
+            camera.yaw = 138.;
+            owner.edit_mode(Action::Camera(camera), RenderMode::Motion, &scope)?;
+            assert_eq!(
+                owner.frame.model.as_ref().expect("moving view").size,
+                [320, 320]
+            );
+            let before = owner.frame.window.state.studio.clone();
+            assert_eq!(before.current().camera, camera);
+            assert!(owner.settle(&scope)?);
+            assert_eq!(
+                owner.frame.model.as_ref().expect("full view").size,
+                [768, 768]
+            );
+            assert_eq!(owner.frame.window.state.studio, before);
+            assert!(!owner.settle(&scope)?);
+            Ok(())
+        })
     }
 
     #[test]

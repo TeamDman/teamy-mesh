@@ -4,6 +4,7 @@ use super::DecodeRequest;
 use super::SampleRequest;
 use super::cuda_stage::CudaStage;
 use crate::model::Precision;
+use crate::sdk::Backend;
 use crate::sdk::Client;
 use crate::sdk::JobCheckpoint;
 use crate::sdk::JobId;
@@ -43,6 +44,7 @@ pub(super) struct CudaMailbox {
     id: JobId,
     generation: String,
     pub(super) recovery: PathBuf,
+    pub(super) backend: Backend,
     last: Option<Instant>,
 }
 
@@ -102,11 +104,18 @@ impl CudaMailbox {
         let stage = CudaStage::Decode(request.target);
         let root = Self::scratch(client, &request.output, stage)?;
         let saved: DecodeRequest = read_record(&endpoint(root, stage, "request"))?;
+        ensure!(saved == *request, "CUDA decoder request changed");
+        let (lease, parent) = Self::connect(client, id, root, stage, None)?;
+        let precision = if parent.as_ref().is_some_and(|p| p.backend.bf16_vae()) {
+            Precision::Bf16
+        } else {
+            Precision::F32
+        };
         ensure!(
-            saved == *request && request.precision == Precision::F32,
-            "CUDA decoder request changed"
+            request.precision == precision,
+            "CUDA decoder precision changed"
         );
-        Self::connect(client, id, root, stage, None)
+        Ok((lease, parent))
     }
 
     fn attach_job(
@@ -121,11 +130,17 @@ impl CudaMailbox {
             saved == *request
                 && request.resume.is_none()
                 && request.until.is_none()
-                && request.variant == Variant::Turbo
-                && request.precision == Precision::F32,
+                && request.variant == Variant::Turbo,
             "CUDA request changed"
         );
-        Self::connect(client, id, root, stage, Some(request.seed))
+        let (lease, parent) = Self::connect(client, id, root, stage, Some(request.seed))?;
+        let precision = if parent.as_ref().is_some_and(|p| p.backend.bf16_sampler()) {
+            Precision::Bf16
+        } else {
+            Precision::F32
+        };
+        ensure!(request.precision == precision, "CUDA precision changed");
+        Ok((lease, parent))
     }
 
     pub(super) fn connect(
@@ -157,6 +172,7 @@ impl CudaMailbox {
             stage,
             id,
             generation: spec.generation,
+            backend: client.worker_status()?.backend,
             recovery,
             last: None,
         };
@@ -175,6 +191,7 @@ impl CudaMailbox {
         ensure!(
             worker.running
                 && !worker.stopping
+                && self.backend == worker.backend
                 && self.stage.supported(worker.backend)
                 && worker.generation == self.generation
                 && worker.active.as_ref() == Some(&self.id)
@@ -250,7 +267,6 @@ mod tests {
     use super::*;
     use crate::model::DecodeTarget;
     use crate::model::Stage;
-    use crate::sdk::Backend;
     use crate::sdk::JobSpec;
     use crate::sdk::Settings;
     use crate::sdk::WorkerStatus;
@@ -268,7 +284,28 @@ mod tests {
             output: root.join("decode-Cascade"),
         };
         let stage = CudaStage::Decode(decode.target);
+        let bf16 = DecodeRequest {
+            precision: Precision::Bf16,
+            ..decode.clone()
+        };
+        replace(&endpoint(root, stage, "request"), &bf16)?;
+        assert!(CudaMailbox::attach_decode_job(client, &bf16, id.clone()).is_err());
+        let path = client.home().join("worker.json");
+        let original = client.worker_status()?;
+        let vae = WorkerStatus {
+            backend: Backend::NativeCudaBf16Vae,
+            ..original.clone()
+        };
+        replace(&path, &vae)?;
+        let (lease, control) = CudaMailbox::attach_decode_job(client, &bf16, id.clone())?;
+        assert_eq!(
+            control.expect("BF16 decoder").backend,
+            Backend::NativeCudaBf16Vae
+        );
+        drop(lease);
         replace(&endpoint(root, stage, "request"), &decode)?;
+        assert!(CudaMailbox::attach_decode_job(client, &decode, id.clone()).is_err());
+        replace(&path, &original)?;
         let (lock, decoder) = CudaMailbox::attach_decode_job(client, &decode, id.clone())?;
         assert!(CudaMailbox::attach_decode_job(client, &decode, id.clone()).is_err());
         assert_ne!(
@@ -380,6 +417,20 @@ mod tests {
         };
         replace(&endpoint(&root, req.stage, "request"), &standalone)?;
         assert!(CudaMailbox::attach_job(&client, &standalone, id.clone()).is_err());
+        let path = client.home().join("worker.json");
+        replace(
+            &path,
+            &WorkerStatus {
+                backend: Backend::NativeCudaBf16,
+                ..worker.clone()
+            },
+        )?;
+        let (lock, bf16) = CudaMailbox::attach_job(&client, &standalone, id.clone())?;
+        let bf16 = bf16.expect("active BF16 job");
+        assert_eq!(bf16.backend, Backend::NativeCudaBf16);
+        replace(&path, &worker)?;
+        assert!(bf16.confirm().is_err());
+        drop(lock);
         replace(&endpoint(&root, req.stage, "request"), &req)?;
         assert_decoder_control(&client, &root, &id)?;
         let (_lock, parent) = CudaMailbox::attach_job(&client, &req, id.clone())?;

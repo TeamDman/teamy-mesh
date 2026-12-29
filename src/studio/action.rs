@@ -1,5 +1,7 @@
 use super::Compare;
 use super::ConfigChange;
+use super::ControlMode;
+use super::CutoutChange;
 use super::ExportTarget;
 use super::Page;
 use super::Resource;
@@ -26,6 +28,7 @@ pub enum Action {
     Settings(Settings),
     Camera(Camera),
     Image(PathBuf),
+    Cutout(CutoutChange),
     Folder(PathBuf),
     ClearFolder,
     Job(JobId),
@@ -40,4 +43,8 @@ pub enum Action {
     Refresh,
     Compare(Compare),
     Demo,
+    Controls(ControlMode),
+    /// Show a pair of intersecting faces by their original zero-based IDs.
+    Pair([usize; 2]),
+    ClearPair,
 }

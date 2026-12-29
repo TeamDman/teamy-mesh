@@ -1,6 +1,9 @@
 use super::Inspection;
+use super::OverlapReport;
 use super::glb::Glb;
+use super::overlap_index::scan;
 use crate::file_io as io;
+use crate::sdk::Progress;
 use eyre::Result;
 use image::RgbImage;
 use std::path::Path;
@@ -37,6 +40,38 @@ impl Asset {
     /// Rejects invalid geometry and propagates cancellation.
     pub fn inspect(&self, cancel: &CancellationScope) -> Result<Inspection> {
         super::topology::inspect(self, cancel)
+    }
+    /// Run the standard audit, followed by bounded open-interior checks on
+    /// the original faces in world and UV coordinates. Either search can
+    /// return a partial result with the `overlap_limit_reached` review flag.
+    /// # Errors
+    /// Rejects invalid geometry and propagates cancellation.
+    pub fn inspect_overlaps(
+        &self,
+        mut observe: impl FnMut(&Progress),
+        cancel: &CancellationScope,
+    ) -> Result<Inspection> {
+        let mut report = self.inspect(cancel)?;
+        let geometry = scan(&self.positions, &self.faces, &mut observe, cancel)?;
+        let uv = scan(&self.uv, &self.faces, &mut observe, cancel)?;
+        if geometry.overlapping_pairs > 0 {
+            report.review.push("geometry_overlap".into());
+        }
+        if uv.overlapping_pairs > 0 {
+            report.review.push("uv_overlap".into());
+        }
+        if !geometry.complete || !uv.complete {
+            report.review.push("overlap_limit_reached".into());
+        }
+        report.overlaps = Some(OverlapReport { geometry, uv });
+        Ok(report)
+    }
+    /// Triangle positions in the original index order. The zero-based
+    /// iterator index is the face ID reported by the intersection audit.
+    pub fn triangles(&self) -> impl ExactSizeIterator<Item = [[f32; 3]; 3]> + '_ {
+        self.faces
+            .iter()
+            .map(|face| face.map(|i| self.positions[i]))
     }
     #[must_use]
     pub fn maps(&self) -> [&RgbImage; 2] {

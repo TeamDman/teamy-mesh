@@ -102,6 +102,14 @@ fn compare_fields(
 }
 
 pub(super) fn capture(reference: &Path, cancel: &CancellationScope) -> Result<(String, TraceSet)> {
+    let (glb, set, _) = capture_with_source(reference, cancel)?;
+    Ok((glb, set))
+}
+
+pub(super) fn capture_with_source(
+    reference: &Path,
+    cancel: &CancellationScope,
+) -> Result<(String, TraceSet, Option<String>)> {
     let metadata = file_io::read_limited(&reference.join("trace.json"), 1024 * 1024, cancel)?;
     let report: CaddyTrace = facet_json::from_slice(&metadata)?;
     ensure!(
@@ -110,7 +118,11 @@ pub(super) fn capture(reference: &Path, cancel: &CancellationScope) -> Result<(S
             && report.image_id == IMAGE
             && report.weights_manifest_sha256
                 == file_io::digest(include_bytes!("../../reference/weights.json"), cancel)?
-            && matches!(report.parts.len(), 8 | 9),
+            && matches!(report.parts.len(), 8..=10 | 18 | 20 | 30 | 33)
+            && (report.parts.len() != 30 || report.replayed_decoders_sha256.is_some())
+            && report.replayed_decoders_sha256.as_ref().is_none_or(|hash| {
+                matches!(report.parts.len(), 20 | 30) && hash == super::trace_set::ARCHIVE
+            }),
         "Unexpected caddy trace recipe"
     );
     let glb = file_io::read_limited(&reference.join("model.glb"), 64 * 1024 * 1024, cancel)?;
@@ -120,5 +132,9 @@ pub(super) fn capture(reference: &Path, cancel: &CancellationScope) -> Result<(S
     );
     let reference_data = TraceSet::read(reference, report.parts, cancel)?;
 
-    Ok((report.glb_sha256, reference_data))
+    Ok((
+        report.glb_sha256,
+        reference_data,
+        report.replayed_decoders_sha256,
+    ))
 }

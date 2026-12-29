@@ -1,3 +1,4 @@
+use super::gpu_pass::GpuPass;
 use crate::sdk::Exporter;
 use crate::sdk::GpuAdmission;
 use crate::sdk::GpuBoardSamples;
@@ -40,11 +41,23 @@ impl Sample {
         &self,
         variant: Variant,
         exporter: Exporter,
-        native_stage: Option<NativeStage>,
+        pass: impl Into<GpuPass>,
         resident: Option<u32>,
         pending: u32,
     ) -> Result<GpuAdmission> {
-        let (peak, allowance) = if let Some(stage) = native_stage {
+        let pass = pass.into();
+        let native_stage = pass.native();
+        let replay = pass == GpuPass::ReferenceExport;
+        let (peak, allowance) = if replay {
+            ensure!(
+                variant == Variant::Turbo && exporter == Exporter::Hybrid && self.total == 24_564,
+                "Export replay requires the pinned Turbo Hybrid preset and qualified RTX 4090"
+            );
+            // Include the largest observed non-allocator allowance. The
+            // original resident pool already covered every export byte.
+            let (_, extra) = GpuAdmission::peaks(Variant::Turbo, Exporter::Voyager)?;
+            (0, extra)
+        } else if let Some(stage) = native_stage {
             ensure!(
                 variant == Variant::Turbo && exporter == Exporter::Rust,
                 "Invalid native CUDA settings"
@@ -58,8 +71,17 @@ impl Sample {
         } else {
             GpuAdmission::peaks(variant, exporter)?
         };
-        let allocator_ceiling_mib = native_stage.map(NativeStage::ceiling_mib);
-        let budget = allocator_ceiling_mib.unwrap_or(peak);
+        let export_cap = replay.then_some(GpuAdmission::EXPORT_CAP_MIB);
+        let export_peak_incremental_mib = replay.then_some(GpuAdmission::EXPORT_DELTA_MIB);
+        let allocator_ceiling_mib = native_stage.map(NativeStage::ceiling_mib).or(export_cap);
+        let allocator_budget_mib = native_stage.map(NativeStage::budget_mib).or(export_cap);
+        let budget = allocator_budget_mib.unwrap_or(peak);
+        ensure!(
+            allocator_ceiling_mib.is_none_or(|cap| cap
+                >= peak.max(export_peak_incremental_mib.unwrap_or_default())
+                && cap <= budget),
+            "Unqualified native GPU budget"
+        );
         // Only credit memory currently reserved by this exact worker, never
         // other processes or a driver-wide difference between two samples.
         let setup = if resident.is_none() {
@@ -69,15 +91,21 @@ impl Sample {
         };
         let credit = resident
             .unwrap_or_default()
-            .min(budget)
+            .min(allocator_ceiling_mib.unwrap_or(peak))
             .min(self.total - self.free);
         let safety = GpuAdmission::SAFETY_MIB;
         let needed = (budget - credit + setup + allowance + safety)
             .checked_add(pending)
             .ok_or_else(|| eyre!("GPU reservations exceed capacity"))?;
         let reason = (self.free < needed).then(|| {
-            let name =
-                native_stage.map_or_else(|| exporter.name().to_owned(), |s| format!("CUDA {s:?}"));
+            let name = if replay {
+                format!(
+                    "captured Hybrid export (allocated rise {} MiB)",
+                    GpuAdmission::EXPORT_DELTA_MIB
+                )
+            } else {
+                native_stage.map_or_else(|| exporter.name().to_owned(), |s| format!("CUDA {s:?}"))
+            };
             let free = self.free;
             let model = variant.name();
             format!(
@@ -91,8 +119,10 @@ impl Sample {
             variant,
             exporter,
             native_stage,
+            export_peak_incremental_mib,
             torch_peak_reserved_mib: peak,
             allocator_ceiling_mib,
+            allocator_budget_mib,
             setup_allowance_mib: setup,
             non_torch_allowance_mib: allowance,
             resident_credit_mib: credit,
@@ -126,14 +156,44 @@ impl Sample {
 mod tests {
     use super::*;
     #[test]
+    fn replay_budget_is_specific_to_the_captured_hybrid_export() -> Result<()> {
+        let board = "7717,24564,15".parse::<Sample>()?;
+        let replay = GpuPass::ReferenceExport;
+        let cold = board.budget(Variant::Turbo, Exporter::Hybrid, replay, None, 0)?;
+        assert!(cold.eligible);
+        assert_eq!(cold.required_free_mib, 7717);
+        assert_eq!(cold.export_peak_incremental_mib, Some(1075));
+        assert_eq!(cold.allocator_ceiling_mib, Some(3072));
+        assert_eq!(cold.safety_mib, 2048);
+        assert!(
+            !board
+                .budget(Variant::Turbo, Exporter::Hybrid, replay, None, 1)?
+                .eligible
+        );
+        assert!(
+            !board
+                .budget(Variant::Turbo, Exporter::Hybrid, None, None, 0)?
+                .eligible
+        );
+        let _ = board
+            .budget(Variant::Stock, Exporter::Hybrid, replay, None, 0)
+            .unwrap_err();
+        let _ = board
+            .budget(Variant::Turbo, Exporter::Rust, replay, None, 0)
+            .unwrap_err();
+        let resident = board.budget(Variant::Turbo, Exporter::Hybrid, replay, Some(512), 0)?;
+        assert_eq!(resident.required_free_mib, 7717 - 1662 - 512);
+        Ok(())
+    }
+    #[test]
     fn native_pass_admission_preserves_the_reserve_and_reference_limits() -> Result<()> {
         let snapshot = "10645,24564,91".parse::<Sample>()?;
         let inspect = |stage, credit, pending| {
             snapshot.budget(Variant::Turbo, Exporter::Rust, Some(stage), credit, pending)
         };
         for (stage, measured, cap) in [
-            (NativeStage::Dino, 1618, 2304),
-            (NativeStage::Structure, 2956, 4096),
+            (NativeStage::Dino, 1626, 2304),
+            (NativeStage::Structure, 3196, 4096),
             (NativeStage::DecodeStructure, 580, 1024),
             (NativeStage::Shape512, 2906, 4096),
             (NativeStage::DecodeCascade, 1578, 2304),
@@ -144,7 +204,17 @@ mod tests {
             (NativeStage::Pipeline, 3704, 5120),
         ] {
             let report = inspect(stage, None, 0)?;
-            assert_eq!(report.required_free_mib, cap + 3742);
+            let budget = if stage == NativeStage::Structure {
+                4352
+            } else {
+                cap
+            };
+            assert_eq!(report.allocator_budget_mib, Some(budget));
+            assert_eq!(report.required_free_mib, budget + 3742);
+            assert!(
+                measured <= cap && cap <= budget && budget <= NativeStage::Pipeline.budget_mib()
+            );
+            assert_eq!(inspect(stage, Some(u32::MAX), 0)?.resident_credit_mib, cap);
             assert_eq!(report.torch_peak_reserved_mib, measured);
             assert_eq!(report.allocator_ceiling_mib, Some(cap));
             assert_eq!(report.safety_mib, 2048);
@@ -157,7 +227,7 @@ mod tests {
             assert_eq!(shortage.required_free_mib, snapshot.free + 1);
             assert_eq!(
                 inspect(stage, Some(300), 0)?.required_free_mib,
-                cap + 2080 - 300
+                budget + 2080 - 300
             );
         }
         assert!(

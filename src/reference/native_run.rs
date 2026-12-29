@@ -3,6 +3,7 @@ use crate::json::Node;
 use crate::model::Precision;
 use crate::model::SampleCheckpoint;
 use crate::model::Stage;
+use crate::model::StructureEvaluation;
 use crate::sdk::Variant;
 use eyre::Result;
 use eyre::ensure;
@@ -41,7 +42,11 @@ fn read_terminal(
     let path = root.join(format!("flow-{stage:?}/step-{step:02}.json"));
     let pair = read_controlled(&path, stage, image, grid, shape, cancel)?;
     ensure!(
-        pair.0.evaluation.is_none(),
+        pair.0.evaluation.is_none()
+            || matches!(
+                pair.0.format,
+                4 | StructureEvaluation::BF16_FORMAT | StructureEvaluation::BF16_VAE_FORMAT
+            ),
         "A worker trajectory cannot use a diagnostic checkpoint"
     );
     Ok(pair)
@@ -55,9 +60,21 @@ const fn terminal(stage: Stage) -> (usize, u32) {
     }
 }
 
-pub(super) fn read_controlled(
+pub(crate) fn read_controlled(
     path: &Path,
     stage: Stage,
+    image: &[u8],
+    grid: Option<&[u8]>,
+    shape: Option<&[u8]>,
+    cancel: &CancellationScope,
+) -> Result<(SampleCheckpoint, Vec<u8>)> {
+    read_step(path, stage, terminal(stage).0, image, grid, shape, cancel)
+}
+
+pub(super) fn read_step(
+    path: &Path,
+    stage: Stage,
+    step: usize,
     image: &[u8],
     grid: Option<&[u8]>,
     shape: Option<&[u8]>,
@@ -67,7 +84,11 @@ pub(super) fn read_controlled(
         path.extension().is_some_and(|ext| ext == "json"),
         "Expected a checkpoint JSON file"
     );
-    let (step, seed) = terminal(stage);
+    let (last, seed) = terminal(stage);
+    ensure!(
+        (1..=last).contains(&step),
+        "Step outside the pinned schedule"
+    );
     let header = file_io::read_limited(path, 8192, cancel)?;
     let record: SampleCheckpoint = facet_json::from_slice(&header)?;
     let pinned: Value = facet_json::from_str(include_str!("../../reference/weights.json"))?;
@@ -88,11 +109,28 @@ pub(super) fn read_controlled(
             && record.variant == Variant::Turbo
             && record.seed == seed
             && record.completed == step
-            && if record.evaluation.is_some() {
+            && if let Some(mode) = record.evaluation {
                 record.cuda
-                    && record.stage == Stage::Structure
                     && record.precision == Precision::Bf16
-                    && record.format == 3
+                    && match record.format {
+                        3 => mode.supports(stage, tokens),
+                        4
+                        | StructureEvaluation::BF16_FORMAT
+                        | StructureEvaluation::BF16_VAE_FORMAT => {
+                            let expected = if record.format == 4 {
+                                StructureEvaluation::prior_worker(stage)
+                            } else {
+                                StructureEvaluation::bf16_worker(stage)
+                            };
+                            mode == expected
+                                && StructureEvaluation::worker_extent(
+                                    stage,
+                                    tokens,
+                                    record.occupancy_sha256.as_deref(),
+                                )
+                        }
+                        _ => false,
+                    }
             } else {
                 record.format == (if record.cuda { 2 } else { 1 })
             }
@@ -155,7 +193,9 @@ impl NativeRun {
         ensure!(
             [second, third, last]
                 .iter()
-                .all(|part| part.precision == first.precision && part.cuda == first.cuda),
+                .all(|part| part.precision == first.precision
+                    && part.cuda == first.cuda
+                    && part.format == first.format),
             "Do not combine distinct native flow modes"
         );
         Ok(Self {

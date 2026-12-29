@@ -18,7 +18,8 @@ pub struct JobExportArgs {
     /// Destination file.
     #[facet(args::named)]
     pub output: String,
-    /// Select model (default), base-color or metallic-roughness.
+    /// Select model (default), indexed, base-color or metallic-roughness.
+    /// Indexed only merges byte-identical native corners. It preserves UV seams.
     #[facet(args::named)]
     pub part: Option<ExportPart>,
 }

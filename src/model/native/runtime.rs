@@ -12,6 +12,7 @@ use crate::worker::Artifact;
 use crate::worker::Reporter;
 use eyre::Result;
 use eyre::WrapErr;
+use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::time::Instant;
 use teamy_cancellation::CancellationScope;
@@ -37,6 +38,10 @@ impl NativeRuntime {
         if backend.cuda() {
             config.validate(Variant::Turbo)?;
             super::cuda_child::validate_runtime()?;
+            eyre::ensure!(
+                !backend.bf16_sampler() || cfg!(mesh_cuda_warp),
+                "The BF16 worker requires the optional sm_89 kernel. Build with TEAMY_MESH_BUILD_WARP=1"
+            );
         }
         if let Err(turbo) = config.validate(Variant::Turbo) {
             config
@@ -88,6 +93,7 @@ impl NativeRuntime {
             );
         }
         let mut job = NativeJob {
+            session: (self.backend == Backend::NativeCudaSession).then(|| RefCell::new(None)),
             recovery: recovery.as_deref(),
             root: scratch.path(),
             input_sha256: &spec.input_sha256,
@@ -130,7 +136,7 @@ impl NativeRuntime {
                     .require("native CUDA generation")?;
             }
         }
-        let (bytes, reused_decode) = match pipeline.generate(&mut job, source) {
+        let (bytes, assembly) = match pipeline.generate(&mut job, source) {
             Ok(bytes) => bytes,
             Err(error) => {
                 if !pipeline.keep_resident(&job, export_only) {
@@ -153,14 +159,17 @@ impl NativeRuntime {
             gpu_stages: reporter.gpu_stages()?,
             worker_ms: Some(u64::try_from(started.elapsed().as_millis())?),
             warm: Some(warm),
-            reused_decode: Some(reused_decode),
+            reused_decode: Some(export_only),
+            reused_index: Some(assembly.reused_index),
+            reused_surface: Some(assembly.reused_surface),
+            postprocess: Some(assembly.postprocess),
+            export_timing: Some(assembly.export_timing),
         })
     }
 }
 
 #[cfg(windows)]
-fn memory_check(warm: bool) -> Result<()> {
-    use eyre::ensure;
+pub(super) fn available_memory() -> Result<u64> {
     use windows::Win32::System::SystemInformation::GlobalMemoryStatusEx;
     use windows::Win32::System::SystemInformation::MEMORYSTATUSEX;
     let mut status = MEMORYSTATUSEX {
@@ -169,13 +178,27 @@ fn memory_check(warm: bool) -> Result<()> {
     };
     // SAFETY: The correctly sized, initialized structure is writable throughout this call.
     unsafe { GlobalMemoryStatusEx(&raw mut status) }?;
+    // Windows can run out of process commit before it runs out of RAM.
+    // This is uncommitted capacity, not the configured page file size.
+    Ok(status.ullAvailPhys.min(status.ullAvailPageFile))
+}
+
+#[cfg(not(windows))]
+pub(super) fn available_memory() -> Result<u64> {
+    eyre::bail!("CUDA host memory accounting requires Windows")
+}
+
+#[cfg(windows)]
+fn memory_check(warm: bool) -> Result<()> {
+    use eyre::ensure;
+    let free = available_memory()?;
     // A cold model holds about 13 GiB of verified parameters. Keep additional host
     // memory available for transient sparse features, attention and the desktop.
     let gib = if warm { 8_u64 } else { 21_u64 };
     ensure!(
-        status.ullAvailPhys >= gib * (1 << 30),
-        "Native generation needs {gib} GiB free host RAM. Current free bytes {}",
-        status.ullAvailPhys
+        free >= gib * (1 << 30),
+        "Native generation needs {gib} GiB free RAM and Windows commit. Limiting free bytes {}",
+        free
     );
     Ok(())
 }

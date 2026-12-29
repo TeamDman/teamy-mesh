@@ -2,6 +2,7 @@ use super::Artifact;
 use super::Reporter;
 use super::engine::Engine;
 use crate::asset::Asset;
+use crate::asset::Inspection;
 use crate::file_io;
 use crate::reference::game_check;
 use crate::sdk::Backend;
@@ -389,13 +390,9 @@ fn process(
             {
                 job.transition(JobState::Cancelled, "cancelled", None);
             } else {
-                let message = format!("{error:#}");
-                tracing::error!(operation="mesh",job=%job.id,phase=%job.stage,%message,"Mesh job failed");
-                job.transition(
-                    JobState::Failed,
-                    "failed",
-                    Some(JobError::new("worker", message, false)),
-                );
+                let failure = JobError::worker(&error);
+                tracing::error!(operation="mesh",job=%job.id,phase=%job.stage,message=%failure.message,"Mesh job failed");
+                job.transition(JobState::Failed, "failed", Some(failure));
             }
         }
     }
@@ -403,6 +400,20 @@ fn process(
         let _gate = client.gate(&cleanup)?;
         client.save(job)
     })
+}
+
+fn inspect_artifact(
+    task: Task,
+    artifact: &Artifact,
+    reporter: &Reporter,
+    cancel: &CancellationScope,
+) -> Result<Inspection> {
+    reporter.stage("inspecting topology")?;
+    let asset = Asset::decode(&artifact.bytes, cancel)?;
+    match task {
+        Task::GenerateMesh => asset.inspect_overlaps(|p| reporter.native(p, cancel), cancel),
+        Task::InspectMesh => asset.inspect(cancel),
+    }
 }
 
 fn perform(
@@ -450,10 +461,13 @@ fn perform(
             worker_ms: None,
             warm: None,
             reused_decode: None,
+            reused_index: None,
+            reused_surface: None,
+            postprocess: None,
+            export_timing: None,
         },
     };
-    reporter.stage("inspecting topology")?;
-    let inspection = Asset::decode(&artifact.bytes, cancel)?.inspect(cancel)?;
+    let inspection = inspect_artifact(spec.task, &artifact, reporter, cancel)?;
     let sha256 = file_io::digest(&artifact.bytes, cancel)?;
     reporter.stage("publishing")?;
     let file = if inspection.review.is_empty() {
@@ -497,6 +511,10 @@ fn perform(
         worker_ms: artifact.worker_ms,
         warm: artifact.warm,
         reused_decode: artifact.reused_decode,
+        reused_index: artifact.reused_index,
+        reused_surface: artifact.reused_surface,
+        postprocess: artifact.postprocess,
+        export_timing: artifact.export_timing,
     };
     replace(&dir.join("result.json"), &result)?;
     Ok((result, issue))

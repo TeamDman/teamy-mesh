@@ -17,7 +17,7 @@ impl From<&WorkerStatus> for Capabilities {
         let can_generate = available && worker.backend.generates() && worker.reason.is_none();
         let reason = || {
             worker.reason.clone().unwrap_or_else(|| {
-                "Choose reference, native-cpu, native-cuda or native-cuda-full with worker start".to_owned()
+                "Choose reference, native-cpu, native-cuda, native-cuda-full, native-cuda-bf16, native-cuda-bf16-vae or native-cuda-session with worker start".to_owned()
             })
         };
         let generation = Capability {

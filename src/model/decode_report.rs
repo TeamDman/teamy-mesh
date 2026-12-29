@@ -1,5 +1,7 @@
 use crate::file_io;
 use crate::model::DecodeTarget;
+use crate::model::DecoderBatch;
+use crate::model::DecoderLayer;
 use crate::model::Precision;
 use crate::model::WeightReport;
 use crate::sdk::GpuStageMemory;
@@ -31,6 +33,20 @@ pub struct DecodeReport {
     /// Present only for an explicitly requested native CUDA decoder.
     #[facet(default)]
     pub gpu_stage: Option<GpuStageMemory>,
+    /// Maximum source rows per device projection when the grid stays on the CPU.
+    #[facet(default, skip_serializing_if = Option::is_none)]
+    pub host_page_rows: Option<i64>,
+    /// Largest single read-only copy of source features staged for a
+    /// convolution. Absent for ordinary paged or fully resident passes.
+    #[facet(default,skip_serializing_if=Option::is_none)]
+    pub cached_source_bytes: Option<usize>,
+    /// Matrix batching selected by the BF16 sparse worker or an explicit
+    /// synthetic comparison.
+    #[facet(default, skip_serializing_if = Option::is_none)]
+    pub batch: Option<DecoderBatch>,
+    /// Ordered digests from the explicit synthetic --layer-reference control.
+    #[facet(default, skip_serializing_if = Option::is_none)]
+    pub layers: Option<Vec<DecoderLayer>>,
 }
 
 impl DecodeReport {

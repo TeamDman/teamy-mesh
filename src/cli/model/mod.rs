@@ -1,8 +1,13 @@
 pub mod admission;
 pub mod assemble;
+mod assembly_input;
+pub mod bake;
 pub mod compare;
+pub mod compare_bake;
+pub mod compare_contour;
 pub mod compare_flow;
 pub mod compare_trace;
+pub mod cuda_session;
 pub mod decode;
 pub mod encode;
 pub mod inspect;

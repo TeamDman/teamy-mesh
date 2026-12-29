@@ -3,13 +3,20 @@ use super::Sampling;
 use super::Weights;
 use super::cuda_pass::CudaPass;
 use super::euler::update;
+use super::euler::update_tensor;
+use super::flow_attention::FlowAttention;
 use super::flow_block::FlowBlock;
 use super::operator_probe::OperatorProbe;
 use super::operator_probe::Recorder;
+use super::page_plan::PagePlan;
+use super::session_scope;
+use super::session_weights;
+use crate::model::EulerStep;
 use crate::model::Role;
 use crate::model::Stage;
 use crate::model::StructureEvaluation;
 use crate::sdk::Client;
+use crate::sdk::FlowTransfer;
 use crate::sdk::JobCheckpoint;
 use crate::sdk::Progress;
 use crate::sdk::Variant;
@@ -33,6 +40,7 @@ const WIDTH: i64 = 1536;
 /// the digest check covers all four. Multiple prepared jobs may reuse the network.
 pub struct Flow {
     weights: Weights,
+    session_read: Option<u64>,
     stage: Stage,
     _lease: Arc<File>,
 }
@@ -92,23 +100,33 @@ impl Flow {
             Variant::Turbo => Role::Turbo,
             Variant::Stock => Role::Stock,
         };
-        let prefix = match stage {
-            Stage::Structure => "model.structure_model.",
-            Stage::Shape512 => "model.img2shape_512.",
-            Stage::Shape1024 => "model.img2shape.",
-            Stage::Texture => "model.shape2txt.",
+        let config = client.configuration()?;
+        let (weights, session_read) = if let Some(gpu) = pass
+            && session_scope::active(stage.into())?
+        {
+            ensure!(
+                role == Role::Turbo,
+                "CUDA session requires the Turbo checkpoint"
+            );
+            let (weights, read) = session_weights::load(&config, stage, observe, gpu, cancel)?;
+            (weights, Some(read))
+        } else {
+            (
+                Weights::load_on(
+                    &config,
+                    role,
+                    session_weights::prefix(stage),
+                    observe,
+                    pass,
+                    cancel,
+                )?,
+                None,
+            )
         };
-        let weights = Weights::load_on(
-            &client.configuration()?,
-            role,
-            prefix,
-            observe,
-            pass,
-            cancel,
-        )?;
         ensure!(weights.len() == 640, "Unexpected flow parameter count");
         Ok(Self {
             weights,
+            session_read,
             stage,
             _lease: lease,
         })
@@ -139,9 +157,26 @@ impl Flow {
     pub(super) fn move_to_cuda(
         &mut self,
         pass: &mut CudaPass,
+        observe: impl FnMut(&Progress),
         cancel: &CancellationScope,
-    ) -> Result<()> {
-        self.weights.move_to_cuda(pass, cancel)
+    ) -> Result<Option<FlowTransfer>> {
+        let bytes = self
+            .weights
+            .upload(pass, self.session_read == Some(0), observe, cancel)?;
+        let Some(file_read_bytes) = self.session_read else {
+            return Ok(None);
+        };
+        let transfer = FlowTransfer {
+            file_read_bytes,
+            uploaded_bytes: bytes,
+            uploaded_tensors: u32::try_from(self.weights.len())?,
+            retained_host_bytes: session_weights::retained(),
+        };
+        ensure!(
+            transfer.valid(&format!("{:?}", self.stage)),
+            "Incomplete session parameter accounting"
+        );
+        Ok(Some(transfer))
     }
 
     fn progress(&self, job: &Sampling, cuda: bool) -> Result<Progress> {
@@ -184,6 +219,8 @@ impl Flow {
         let steps = &job.plan.steps[after..job.last];
         let start = Instant::now();
         observe(&progress);
+        let pages = PagePlan::for_checkpoint(&job.checkpoint)?;
+        let attention = FlowAttention::select(pages.kernel, cancel)?;
         let mut saved = None;
         let negative = steps
             .iter()
@@ -201,7 +238,10 @@ impl Flow {
                         &job,
                         step.timestep,
                         context,
-                        Recorder::image(operators.as_ref(), number).only(branch != "negative"),
+                        (
+                            Recorder::image(operators.as_ref(), number).only(branch != "negative"),
+                            &attention,
+                        ),
                         |block| {
                             if let Some(gpu) = pass.as_deref_mut() {
                                 gpu.block(cancel)?;
@@ -230,16 +270,8 @@ impl Flow {
                 evaluate,
             )?;
             cancel.bail_if_cancelled()?;
-            job.state = update(
-                &job.state,
-                &positive,
-                uncond.as_ref(),
-                step,
-                job.plan.rescale,
-            )?
-            .f_contiguous()?;
-            let mut bytes = vec![0; job.state.numel() * 4];
-            job.state.f_copy_data_u8(&mut bytes, job.state.numel())?;
+            let (next, bytes) = next_latent(&job, &positive, uncond.as_ref(), step)?;
+            job.state = next;
             saved = Some(job.checkpoint.write(&job.output, number, &bytes, cancel)?);
             if let Some(path) = &job.recovery {
                 super::recovery::commit(path, &job.checkpoint, &bytes, cancel)?;
@@ -255,6 +287,8 @@ impl Flow {
             progress.measure(start.elapsed());
             observe(&progress);
         }
+        #[cfg(mesh_cuda_warp)]
+        attention.close()?;
         let descriptor = saved.ok_or_else(|| eyre!("No flow steps executed"))?;
         Ok(SampleReport {
             complete: job.last == job.plan.steps.len(),
@@ -275,11 +309,42 @@ impl Flow {
         job: &Sampling,
         time: f32,
         image: &Tensor,
-        trace: Recorder<'_>,
-        mut block_done: impl FnMut(u64) -> Result<()>,
+        (trace, attention): (Recorder<'_>, &FlowAttention),
+        block_done: impl FnMut(u64) -> Result<()>,
         cancel: &CancellationScope,
     ) -> Result<Tensor> {
         cancel.bail_if_cancelled()?;
+        if job
+            .checkpoint
+            .evaluation
+            .is_some_and(StructureEvaluation::streamed)
+        {
+            #[cfg(mesh_cuda_warp)]
+            if let FlowAttention::Warp(kernel) = attention {
+                return super::stream::velocity(
+                    &self.weights,
+                    job,
+                    time,
+                    image,
+                    (kernel, trace),
+                    block_done,
+                    cancel,
+                );
+            }
+            eyre::bail!("Streamed evaluation requires the verified warp kernel");
+        }
+        self.in_core_velocity(job, time, image, (trace, attention), block_done, cancel)
+    }
+
+    fn in_core_velocity(
+        &self,
+        job: &Sampling,
+        time: f32,
+        image: &Tensor,
+        (trace, attention): (Recorder<'_>, &FlowAttention),
+        mut block_done: impl FnMut(u64) -> Result<()>,
+        cancel: &CancellationScope,
+    ) -> Result<Tensor> {
         let w = &self.weights;
         let kind = job.checkpoint.precision.kind();
         let channels = if self.stage == Stage::Structure {
@@ -296,7 +361,8 @@ impl Flow {
         if let Some(shape) = &job.shape {
             input = Tensor::f_cat(&[&input, shape], -1)?;
         }
-        // The RNG, Euler update and checkpoint remain on the CPU on both backends.
+        // The RNG and checkpoint stay on the CPU in all modes. The tensor
+        // Euler comparison additionally keeps velocity on the accelerator.
         let batch = image.size3()?.0;
         let input = input.f_to_device(image.device())?;
         let input = if batch == 2 {
@@ -334,8 +400,10 @@ impl Flow {
                 weights: w,
                 prefix: format!("blocks.{index}"),
                 rotation: &job.rotation,
-                full_attention: job.checkpoint.evaluation
-                    == Some(StructureEvaluation::FullAttention),
+                attention,
+                full_mlp: job.checkpoint.evaluation.is_some_and(|mode| {
+                    mode == StructureEvaluation::WarpMlp || mode.tensor_euler()
+                }),
                 trace: first.only(index == 0),
                 cancel,
             };
@@ -358,8 +426,48 @@ impl Flow {
             out.size3()? == (batch, 32, job.state.size3()?.2),
             "Network returned unexpected velocity dimensions"
         );
-        Ok(out.f_to_kind(Kind::Float)?.f_to_device(Device::Cpu)?)
+        let out = out.f_to_kind(Kind::Float)?;
+        if job
+            .checkpoint
+            .evaluation
+            .is_some_and(StructureEvaluation::tensor_euler)
+        {
+            Ok(out)
+        } else {
+            Ok(out.f_to_device(Device::Cpu)?)
+        }
     }
+}
+
+fn next_latent(
+    job: &Sampling,
+    positive: &Tensor,
+    negative: Option<&Tensor>,
+    step: EulerStep,
+) -> Result<(Tensor, Vec<u8>)> {
+    let advance = if job
+        .checkpoint
+        .evaluation
+        .is_some_and(StructureEvaluation::tensor_euler)
+    {
+        update_tensor
+    } else {
+        update
+    };
+    #[cfg(mesh_cuda_warp)]
+    let advance = if job
+        .checkpoint
+        .evaluation
+        .is_some_and(StructureEvaluation::streamed)
+    {
+        super::stream::advance
+    } else {
+        advance
+    };
+    let state = advance(&job.state, positive, negative, step, job.plan.rescale)?.f_contiguous()?;
+    let mut bytes = vec![0; state.numel() * 4];
+    state.f_copy_data_u8(&mut bytes, state.numel())?;
+    Ok((state, bytes))
 }
 
 fn evaluate_branches(
@@ -386,7 +494,7 @@ fn evaluate_branches(
     }
 }
 
-fn time_embedding(time: f32, kind: Kind, batch: i64, device: Device) -> Result<Tensor> {
+pub(super) fn time_embedding(time: f32, kind: Kind, batch: i64, device: Device) -> Result<Tensor> {
     let phase = Tensor::f_arange(128, (Kind::Float, device))?
         .f_mul_scalar(-(10_000.0_f64.ln()) / 128.0)?
         .f_exp()?;

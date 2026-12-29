@@ -18,7 +18,8 @@ pub struct ExportArgs {
     /// New GLB or PNG destination.
     #[facet(args::named)]
     pub output: String,
-    /// Choose model (default), base-color or metallic-roughness.
+    /// Choose model (default), indexed, base-color or metallic-roughness.
+    /// Indexed only merges byte-identical native corners. It preserves UV seams.
     #[facet(args::named)]
     pub part: Option<ExportPart>,
 }

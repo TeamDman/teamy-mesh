@@ -1,7 +1,11 @@
+use super::launch::Launch;
 use super::machine::IMAGE;
 use super::machine::Machine;
+use super::request::CaptureMode;
 use super::session::Session;
+use super::trace_comparison::capture as read_recording;
 use super::trace_part::TracePart;
+use super::trace_set::ARCHIVE;
 use super::trace_set::TraceSet;
 use crate::asset::Asset;
 use crate::asset::Inspection;
@@ -20,14 +24,18 @@ use std::path::PathBuf;
 use std::path::absolute;
 use teamy_cancellation::CancellationScope;
 
-pub(super) const SOURCE: &str = "5e4878890c8f9b8e0feb8d300a5e551957a9fae3ed68ad26a84aa0c283cb7fb9";
+pub(crate) const SOURCE: &str = "5e4878890c8f9b8e0feb8d300a5e551957a9fae3ed68ad26a84aa0c283cb7fb9";
 
-/// A cold, instrumented Turbo Hybrid reference prediction on the fixed
+/// An instrumented Turbo Hybrid prediction or decoder replay on the fixed
 /// transparent tea caddy. Tensor reads affect timings. Exclude them from
 /// normal performance comparisons.
 #[derive(Debug, Facet)]
 pub struct CaddyTrace {
     pub source_sha256: String,
+    /// Digest of all 33 recorded packets when only the exporter was run.
+    /// In that case the first eight packets retain their original capture.
+    #[facet(default,skip_serializing_if=Option::is_none)]
+    pub replayed_decoders_sha256: Option<String>,
     pub image_id: String,
     pub weights_manifest_sha256: String,
     pub settings: Settings,
@@ -69,10 +77,134 @@ impl Client {
         image: &Path,
         output: &Path,
         operators: bool,
+        progress: impl FnMut(&str) -> Result<()>,
+        cancel: &CancellationScope,
+    ) -> Result<CaddyTrace> {
+        self.capture_caddy(
+            image,
+            output,
+            TraceSet::new(operators),
+            None,
+            progress,
+            cancel,
+        )
+    }
+
+    /// Capture fine shape and texture observations on the pinned 13,469-cell caddy.
+    ///
+    /// # Errors
+    /// Returns the same errors as `trace_caddy` plus inconsistent sparse operator data.
+    pub fn trace_caddy_sparse(
+        &self,
+        image: &Path,
+        output: &Path,
+        progress: impl FnMut(&str) -> Result<()>,
+        cancel: &CancellationScope,
+    ) -> Result<CaddyTrace> {
+        self.capture_caddy(image, output, TraceSet::sparse(), None, progress, cancel)
+    }
+
+    /// Also record 16 sparse Euler inputs, velocities, denoised values and derivatives.
+    /// These local diagnostic packets require the original synthetic caddy.
+    ///
+    /// # Errors
+    /// Returns the same errors as `trace_caddy_sparse` or incomplete update data.
+    pub fn trace_caddy_steps(
+        &self,
+        image: &Path,
+        output: &Path,
+        progress: impl FnMut(&str) -> Result<()>,
+        cancel: &CancellationScope,
+    ) -> Result<CaddyTrace> {
+        self.capture_caddy(
+            image,
+            output,
+            TraceSet::with_steps(),
+            None,
+            progress,
+            cancel,
+        )
+    }
+
+    /// Explicitly choose the observed outputs of one synthetic run.
+    /// This entry point cannot instrument the ordinary worker queue.
+    ///
+    /// # Errors
+    /// Returns the same errors as `trace_caddy` plus missing, malformed or
+    /// inconsistent packets for the requested mode.
+    pub fn trace_caddy_with(
+        &self,
+        image: &Path,
+        output: &Path,
+        mode: CaptureMode,
+        progress: impl FnMut(&str) -> Result<()>,
+        cancel: &CancellationScope,
+    ) -> Result<CaddyTrace> {
+        self.capture_caddy(
+            image,
+            output,
+            TraceSet::with_mode(mode),
+            None,
+            progress,
+            cancel,
+        )
+    }
+
+    /// Run only the pinned Hybrid exporter. The isolated process receives
+    /// recorded synthetic geometry and material bytes, without model weights.
+    ///
+    /// # Errors
+    /// Rejects any other input, unavailable device, unsafe host conditions,
+    /// invalid capture or unsuccessful export. The directory must be new.
+    pub fn replay_caddy_export(
+        &self,
+        image: &Path,
+        decoders: &Path,
+        output: &Path,
+        progress: impl FnMut(&str) -> Result<()>,
+        cancel: &CancellationScope,
+    ) -> Result<CaddyTrace> {
+        self.capture_caddy(
+            image,
+            output,
+            TraceSet::with_mode(CaptureMode::Contour),
+            Some(decoders),
+            progress,
+            cancel,
+        )
+    }
+
+    /// Measure the graph cut and tetrahedral face costs during a weight-free replay.
+    /// # Errors
+    /// Enforces the same caddy, archive, GPU and output restrictions as `replay_caddy_export`.
+    pub fn replay_caddy_partition(
+        &self,
+        image: &Path,
+        decoders: &Path,
+        output: &Path,
+        progress: impl FnMut(&str) -> Result<()>,
+        cancel: &CancellationScope,
+    ) -> Result<CaddyTrace> {
+        self.capture_caddy(
+            image,
+            output,
+            TraceSet::with_partition(),
+            Some(decoders),
+            progress,
+            cancel,
+        )
+    }
+
+    fn capture_caddy(
+        &self,
+        image: &Path,
+        output: &Path,
+        mut capture: TraceSet,
+        decoders: Option<&Path>,
         mut progress: impl FnMut(&str) -> Result<()>,
         cancel: &CancellationScope,
     ) -> Result<CaddyTrace> {
-        let source = file_io::read_limited(image, 1024 * 1024, cancel)?;
+        let mut source = file_io::read_limited(image, 1024 * 1024, cancel)?;
         let source_sha256 = file_io::digest(&source, cancel)?;
         ensure!(
             source_sha256 == SOURCE,
@@ -90,10 +222,18 @@ impl Client {
         );
         progress("checking reference")?;
         let config = self.configuration()?;
-        config.validate(settings.variant)?;
+        let launch = if let Some(root) = decoders {
+            progress("verifying recorded decoder outputs")?;
+            let (_, recording) = read_recording(root, cancel)?;
+            let partition = capture.partition;
+            (capture, source) = recording.into_export(partition, cancel)?;
+            Launch::ExportOnly { partition }
+        } else {
+            config.validate(settings.variant)?;
+            Launch::Inference(Some(capture.mode))
+        };
         let machine = Machine::discover(&config, cancel)?;
-        let mut capture = TraceSet::new(operators);
-        let mut session = Session::start(self, &machine, &config, settings, cancel)?;
+        let mut session = Session::start(self, &machine, &config, settings, launch, cancel)?;
         let job = session.exchange(settings, &source, &mut progress, Some(&mut capture), cancel);
         session.stop()?;
         drop(session);
@@ -116,6 +256,7 @@ impl Client {
         file_io::write_new(&output.join("model.glb"), &result.bytes, cancel)?;
         let report = CaddyTrace {
             source_sha256,
+            replayed_decoders_sha256: decoders.map(|_| ARCHIVE.to_owned()),
             image_id: IMAGE.to_owned(),
             weights_manifest_sha256,
             settings,

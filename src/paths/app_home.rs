@@ -51,6 +51,14 @@ impl AppHome {
         if let Ok(override_dir) = env::var(super::APP_HOME_ENV_VAR) {
             return Ok(AppHome(PathBuf::from(override_dir)));
         }
+        Self::standard()
+    }
+
+    /// The ordinary user configuration directory, independent of a temporary profile.
+    ///
+    /// # Errors
+    /// Fails if the platform cannot resolve the user directory.
+    pub fn standard() -> eyre::Result<AppHome> {
         if let Some(project_dirs) = ProjectDirs::from("", "TeamDman", super::APP_HOME_DIR_NAME) {
             Ok(AppHome(project_dirs.config_dir().to_path_buf()))
         } else {

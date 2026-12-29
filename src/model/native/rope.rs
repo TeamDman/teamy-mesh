@@ -13,7 +13,10 @@ pub(super) struct Rope {
 }
 impl Rope {
     pub(super) fn new(grid: u32) -> Result<Self> {
-        let options = (Kind::Float, Device::Cpu);
+        Self::build(grid, Device::Cpu, Device::Cpu)
+    }
+    pub(super) fn build(grid: u32, device: Device, frequency_device: Device) -> Result<Self> {
+        let options = (Kind::Float, device);
         let edge = f64::from(grid);
         let positions = Tensor::f_arange_start_step(0.5, edge, 1.0, options)?
             .f_div_scalar(edge)?
@@ -23,8 +26,11 @@ impl Rope {
         let row = positions.f_unsqueeze(1)?.f_repeat([1, size])?;
         let col = positions.f_unsqueeze(0)?.f_repeat([size, 1])?;
         let centres = Tensor::f_stack(&[row, col], -1)?.f_reshape([size * size, 2, 1])?;
-        let powers = Tensor::f_arange_start_step(0.0, 1.0, 1.0 / 16.0, options)?;
-        let frequency = Tensor::f_pow_scalar(100.0, &powers)?.f_reciprocal()?;
+        let powers =
+            Tensor::f_arange_start_step(0.0, 1.0, 1.0 / 16.0, (Kind::Float, frequency_device))?;
+        let frequency = Tensor::f_pow_scalar(100.0, &powers)?
+            .f_reciprocal()?
+            .f_to_device(device)?;
         let angle = centres
             .f_mul_scalar(TAU)?
             .f_mul(&frequency)?
@@ -36,7 +42,7 @@ impl Rope {
             sin: angle.f_sin()?,
         })
     }
-    /// Generate phases once with identical CPU math for both devices.
+    /// Move the precomputed phases without recalculating them.
     pub(super) fn on_device(self, device: Device) -> Result<Self> {
         Ok(Self {
             cos: self.cos.f_to_device(device)?,

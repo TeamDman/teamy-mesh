@@ -1,5 +1,5 @@
-//! A CUDA stage is a short-lived child. Only the child sees the device.
-//! Its exit releases the CUDA context before the CPU pipeline continues.
+//! Only a supervised child sees the device. A session may reuse its context
+//! within a single job, after releasing all tensors from the previous stage.
 use super::DecodeRequest;
 use super::SampleCheckpoint;
 use super::SampleReport;
@@ -8,10 +8,14 @@ use super::Sampling;
 use super::cuda_mailbox::PARENT;
 use super::cuda_mailbox::endpoint;
 use super::cuda_stage::CudaStage;
+use super::device_session::DeviceSession;
 use super::native_job::NativeJob;
 use crate::file_io;
 use crate::model::DecodeReport;
 use crate::model::DecodeTarget;
+use crate::model::DecoderBatch;
+use crate::model::Precision;
+use crate::sdk::Backend;
 use crate::sdk::Client;
 use crate::sdk::GpuStageMemory;
 use crate::sdk::JobCheckpoint;
@@ -88,13 +92,15 @@ pub(super) fn command(client: &Client, root: &Path, stage: CudaStage) -> Result<
         .env("CUDA_DEVICE_ORDER", "PCI_BUS_ID")
         .env("NVIDIA_TF32_OVERRIDE", "0")
         .env("PYTORCH_ALLOC_CONF", "per_process_memory_fraction:0.5")
-        .stdin(Stdio::null())
-        .stdout(File::create_new(path("json"))?)
-        .stderr(File::create_new(path("log"))?);
+        .stdin(Stdio::null());
+    if parent.backend != Backend::NativeCudaSession {
+        cmd.stdout(File::create_new(path("json"))?)
+            .stderr(File::create_new(path("log"))?);
+    }
     Ok(cmd)
 }
 
-fn forward(job: &NativeJob<'_>, root: &Path, stage: CudaStage) -> Result<()> {
+pub(super) fn forward(job: &NativeJob<'_>, root: &Path, stage: CudaStage) -> Result<()> {
     let file = endpoint(root, stage, "progress");
     if file.try_exists()? {
         let step: Progress = read_record(&file)?;
@@ -131,7 +137,12 @@ fn wait(
     }
 }
 
-fn retire(child: &mut Child, job: &NativeJob<'_>, root: &Path, stage: CudaStage) -> Result<()> {
+pub(super) fn retire(
+    child: &mut Child,
+    job: &NativeJob<'_>,
+    root: &Path,
+    stage: CudaStage,
+) -> Result<()> {
     let signal = endpoint(root, stage, "cancel");
     if let Err(error) = File::create_new(signal) {
         tracing::warn!(%error,"CUDA cancellation signal failed");
@@ -195,7 +206,10 @@ pub(super) fn sample(
         "--variant",
         "turbo",
         "--precision",
-        "f32",
+        match request.precision {
+            Precision::F32 => "f32",
+            Precision::Bf16 => "bf16",
+        },
         "--stage",
     ])
     .arg(format!("{stage:?}").to_lowercase())
@@ -215,13 +229,32 @@ pub(super) fn sample(
     let bytes = launch(client, job, root, task, cmd)?;
     let report: SampleReport = facet_json::from_slice(&bytes)?;
     let path = verify(request, prepared, &report, job)?;
-    Ok((path, memory(task, report.gpu_stage)?))
+    Ok((path, memory(job, task, report.gpu_stage)?))
 }
 
-pub(super) fn memory(stage: CudaStage, data: Option<GpuStageMemory>) -> Result<GpuStageMemory> {
-    let data = data.ok_or_else(|| eyre!("Missing CUDA allocator report"))?;
+pub(super) fn memory(
+    job: &NativeJob<'_>,
+    stage: CudaStage,
+    data: Option<GpuStageMemory>,
+) -> Result<GpuStageMemory> {
+    let mut data = data.ok_or_else(|| eyre!("Missing CUDA allocator report"))?;
+    ensure!(
+        data.session_pid.is_none(),
+        "Unexpected process claim in CUDA allocation report"
+    );
+    if let Some(session) = &job.session {
+        data.session_pid = Some(
+            session
+                .try_borrow()?
+                .as_ref()
+                .ok_or_else(|| eyre!("Missing CUDA process handle"))?
+                .pid(),
+        );
+    }
     ensure!(
         data.valid()
+            && data.flow_transfer.is_some()
+                == (job.session.is_some() && matches!(stage, CudaStage::Flow(_)))
             && data
                 .board
                 .as_ref()
@@ -242,6 +275,9 @@ pub(super) fn decode(
 ) -> Result<(PathBuf, GpuStageMemory)> {
     job.cancel.bail_if_cancelled()?;
     let stage = CudaStage::Decode(request.target);
+    let backend = client.worker_status()?.backend;
+    let paged = backend.bf16_sampler();
+    let batch = DecoderBatch::worker(backend, request.target);
     let root = request
         .output
         .parent()
@@ -257,12 +293,22 @@ pub(super) fn decode(
         "--target",
     ])
     .arg(format!("{:?}", request.target).to_lowercase())
-    .args(["--precision", "f32", "--occupancy"])
+    .args([
+        "--precision",
+        match request.precision {
+            Precision::Bf16 => "bf16",
+            Precision::F32 => "f32",
+        },
+        "--occupancy",
+    ])
     .arg(&request.occupancy)
     .arg("--latent")
     .arg(&request.latent)
     .arg("--output")
     .arg(&request.output);
+    if paged {
+        cmd.args(["--stream", "--cache-neighbors"]);
+    }
     if let Some(guide) = &request.guide {
         cmd.arg("--guide").arg(guide);
     }
@@ -280,6 +326,14 @@ pub(super) fn decode(
             && report.output == request.output
             && report.target == request.target
             && report.precision == request.precision
+            && report.host_page_rows
+                == paged.then_some(batch.map_or(2048, DecoderBatch::row_limit))
+            && report.layers.is_none()
+            && report.batch == batch
+            && report.cached_source_bytes.is_some() == paged
+            && report
+                .cached_source_bytes
+                .is_none_or(|size| size <= request.target.source_limit())
             && report.weights.verified_sha256.as_ref() == Some(&report.weights.expected_sha256)
             && report.latent_sha256 == hash(&request.latent)?
             && report.occupancy_sha256 == hash(&request.occupancy)?,
@@ -304,7 +358,7 @@ pub(super) fn decode(
             "Invalid CUDA cascade occupancy"
         );
     }
-    Ok((report.output, memory(stage, report.gpu_stage)?))
+    Ok((report.output, memory(job, stage, report.gpu_stage)?))
 }
 
 pub(super) fn launch(
@@ -317,6 +371,25 @@ pub(super) fn launch(
     job.cancel.bail_if_cancelled()?;
     let label = stage.label();
     job.reporter.stage(&format!("{label} · checking GPU"))?;
+    if let Some(slot) = &job.session {
+        let mut slot = slot.try_borrow_mut()?;
+        if slot.is_none() {
+            ensure!(
+                stage == CudaStage::Dino,
+                "CUDA sessions begin with image conditioning"
+            );
+            client
+                .native_admission(stage.into(), job.cancel)?
+                .require("native CUDA session")?;
+            *slot = Some(DeviceSession::start(client, job)?);
+        }
+        // The child holds the common mutex across stages and performs
+        // subsequent advisory and cold checks on that same thread.
+        return slot
+            .as_mut()
+            .ok_or_else(|| eyre!("Missing CUDA session"))?
+            .execute(job, root, stage);
+    }
     client
         .native_admission(stage.into(), job.cancel)?
         .require("native CUDA pass")?;
@@ -338,7 +411,7 @@ pub(super) fn launch(
     file_io::read_limited(&receipt, 4 * 1024 * 1024, job.cancel)
 }
 
-fn diagnostic(path: &Path) -> String {
+pub(super) fn diagnostic(path: &Path) -> String {
     use std::io;
     use std::io::Read;
     use std::io::Seek;

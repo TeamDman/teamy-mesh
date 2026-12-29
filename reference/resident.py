@@ -17,7 +17,7 @@ def event(phase, **kwargs):
     wire.flush()
 
 
-def initialize(variant, memory):
+def initialize(variant, memory, export_only=False):
     event("importing reference")
     import engine
     import torch
@@ -27,6 +27,11 @@ def initialize(variant, memory):
     event("initializing CUDA", gate_reserved_mib=0)
     if sys.stdin.buffer.readline(32) != b"proceed\n":
         raise RuntimeError("Host withdrew GPU admission")
+    if export_only:
+        # Enforce the cold replay limit before importing the GPU exporter.
+        torch.cuda.init()
+        total = torch.cuda.get_device_properties(0).total_memory
+        torch.cuda.set_per_process_memory_fraction(3072 * 2**20 / total, device=0)
     engine.configure(cpu=False)
     torch.cuda.init()
     stage = engine.stage
@@ -56,6 +61,8 @@ def initialize(variant, memory):
         allocated = torch.cuda.memory_allocated()
         row = dict(stage=key, reserved_before_bytes=before, peak_reserved_bytes=before,
                    allocated_before_bytes=allocated, peak_allocated_bytes=allocated)
+        if export_only:
+            row["allocator_ceiling_mib"] = 3072
         memory.append(row)
         active.append(row)
         try:
@@ -67,6 +74,8 @@ def initialize(variant, memory):
             row["incremental_reserved_bytes"] = row["peak_reserved_bytes"] - before
 
     engine.stage = observed
+    if export_only:
+        return None
     original_check = engine.check
 
     def verified(path, spec):
@@ -83,6 +92,7 @@ def run():
     from types import SimpleNamespace
     source = Path("/tmp/mesh-input.png")
     output = Path("/tmp/mesh-result.bin")
+    export_only = "replay_contour" in globals()
     models = None
     variant = None
     memory = []
@@ -103,31 +113,41 @@ def run():
         data = sys.stdin.buffer.read(length)
         if len(data) != length:
             raise EOFError("Truncated input")
-        tracing = job.get("trace_caddy", False)
-        operators = job.get("operators", False)
-        if not isinstance(operators, bool) or (operators and not tracing):
-            raise ValueError("Operator capture requires the cold caddy diagnostic")
+        mode = job.get("capture")
+        if mode not in (None, "terminal", "structure", "sparse", "steps", "decoders", "decoder-layers", "contour"):
+            raise ValueError("Unrecognized diagnostic mode")
+        operators = mode == "structure"
+        sparse_operators = mode in ("sparse", "steps")
+        step_inputs = mode == "steps"
+        if export_only and (mode != "contour" or variant is not None):
+            raise ValueError("Use a fresh export-only contour session")
+        tracing = mode is not None
         if tracing:
-            if tracing is not True or models is not None:
+            if models is not None:
                 raise ValueError("Only a cold caddy capture is supported")
             validate_trace(data, args)
         start = time.perf_counter()
-        source.write_bytes(data)
-        del data
+        if not export_only:
+            source.write_bytes(data)
+            del data
         try:
             memory.clear()
             warm = models is not None
             if not warm:
                 variant = args.variant
-                models = initialize(variant, memory)
+                models = initialize(variant, memory, export_only)
             if args.variant != variant:
                 raise ValueError("Variant mismatch on the resident worker")
             import torch
             import engine
-            capture = caddy_capture(operators) if tracing else contextlib.nullcontext()
+            capture = caddy_capture(operators, sparse_operators, step_inputs, mode == "decoders", mode == "decoder-layers", mode == "contour") if tracing and not export_only else contextlib.nullcontext()
             with torch.inference_mode(), capture:
                 timings = {}
-                stats = engine.generate(models, source, output, args, timings)
+                if export_only:
+                    stats = replay_contour(data, output, args, timings)
+                    del data
+                else:
+                    stats = engine.generate(models, source, output, args, timings)
                 torch.cuda.synchronize()
             elapsed = round((time.perf_counter() - start) * 1000)
             event("result", length=output.stat().st_size, worker_ms=elapsed,
@@ -137,7 +157,8 @@ def run():
                     wire.write(block)
                 wire.flush()
         finally:
-            source.unlink(missing_ok=True)
+            if not export_only:
+                source.unlink(missing_ok=True)
             output.unlink(missing_ok=True)
 
 
