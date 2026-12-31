@@ -31,9 +31,12 @@ use chrono::DateTime;
 use chrono::Local;
 use chrono::Utc;
 use eyre::WrapErr;
+use std::ffi::OsString;
 use std::io::IsTerminal;
 use std::io::{self};
 use teamy_cancellation::CtrlCHandler;
+#[cfg(all(windows, feature = "desktop"))]
+pub use windows_startup::launch_studio;
 
 /// Version string combining package version, git repository metadata, and build time.
 fn version() -> String {
@@ -67,6 +70,10 @@ fn version() -> String {
 ///
 /// This function will return an error if `color_eyre` installation, CLI parsing, logging initialization, command execution, or command output rendering fails.
 pub fn main() -> eyre::Result<()> {
+    run(env::args_os().skip(1))
+}
+
+fn run(args: impl IntoIterator<Item = OsString>) -> eyre::Result<()> {
     // Install color_eyre for better error reports
     color_eyre::install()?;
     let cancellation_token = CtrlCHandler::default().install()?;
@@ -90,7 +97,7 @@ pub fn main() -> eyre::Result<()> {
     let cli: Cli = figue::Driver::new(
         figue::builder::<Cli>()
             .wrap_err("invalid CLI schema")?
-            .cli(move |cli| cli.args_os(env::args_os().skip(1)).strict())
+            .cli(move |cli| cli.args_os(args).strict())
             .help(move |help| {
                 help.version(version)
                     .include_implementation_source_file(true)

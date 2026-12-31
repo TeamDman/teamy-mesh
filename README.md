@@ -4,13 +4,15 @@ Open a transparent PNG, generate a textured TRELLIS.2 model, inspect its topolog
 
 ## Open the studio
 
+On Windows, double-click `teamy-mesh.exe` in Explorer or run `teamy-mesh` with no arguments. Both open the saved studio, just like `teamy-mesh gui`. Only the no-argument launch detaches a private console. A shared terminal stays attached and `teamy-mesh --help` prints the command list. If a detached launch fails, check the Mesh profile for `studio-startup-*.log` or run `teamy-mesh gui` to see the error.
+
 From PowerShell 7.4 or later, use the checkout and Cargo target where the application was built. This opens the local synthetic caddy and its archived Turbo Hybrid result.
 
 ```powershell
 .\mesh.ps1 gui --demo
 ```
 
-Use `./mesh.ps1` for an empty session. This launcher forwards any arguments to the built executable. It reads the active Cargo target, or a private `.scratch/cargo-target` path when the target is unset. The private path must identify a checkout-specific Cargo cache with a matching `.workspace-manifest` owner. Use `gui` for an empty session when calling the executable directly. `gui --image .\vessel.png --output .\exports` starts with a selected source and destination. `gui --glb .\model.glb` opens a textured GLB directly. Demo files come from the adjacent Teamy Docs development cache. They are excluded from this repository.
+Use `./mesh.ps1` for the saved studio or `./mesh.ps1 gui --isolated` for an empty session. This launcher forwards any arguments to the built executable. It reads the active Cargo target, or a private `.scratch/cargo-target` path when the target is unset. The private path must identify a checkout-specific Cargo cache with a matching `.workspace-manifest` owner. `gui --image .\vessel.png --output .\exports` starts with a selected source and destination. `gui --glb .\model.glb` opens a textured GLB directly. Demo files come from the adjacent Teamy Docs development cache. They are excluded from this repository.
 
 For the local native example in this checkout, run `./mesh.ps1 gui --glb .\.scratch\tea-caddy-native-pec.glb`. It opens a 20,000-triangle Rust export with two 1024 px maps. This untracked synthetic result is separate from the archived Hybrid demo.
 
@@ -46,6 +48,17 @@ cargo build --locked --offline --no-default-features --features native-encoder -
 For the optional BF16 worker, set `$env:TEAMY_MESH_BUILD_WARP = '1'` before that native build. It uses the existing CUDA toolkit and MSVC to compile the RTX 4090 attention kernel. The studio locates this sibling executable when starting any native worker. Its Rust inference path uses LibTorch operators. A cold native generation requires 21 GiB of free RAM and Windows commit capacity. Allow several hours for CPU execution. The single-thread caddy test took about six hours. The isolated Turbo Hybrid GPU worker took 180.6 seconds cold and a median 26.1 seconds warm. The [measured results](docs/qualification.md#measured-native-generation) show differences in texture and label detail. See the [native pipeline](docs/native.md) for numerical tests and intermediate formats.
 
 ## Select a worker
+
+For an installed Windows build, place the separately built `teamy-mesh-native.exe` next to `teamy-mesh.exe` for native generation. The desktop executable can inspect GLBs on its own. Explorer can start Mesh in a different directory from your shell. Save the existing cache paths once in your profile so both launches find the same files. Substitute your local cache root below.
+
+```powershell
+$cache = 'D:\Models\trellis'
+teamy-mesh config set --weights "$cache\weights" --dino "$cache\licensed-dino\model.safetensors"
+teamy-mesh config validate --variant turbo
+teamy-mesh config show
+```
+
+Validation checks file sizes. The worker verifies digests before loading. Use **Setup → Start session** for the BF16 CUDA worker. Starting the session leaves the model unloaded until a generation job arrives.
 
 Set up a worker explicitly in Setup or choose **one** backend in the CLI. The optional native worker runs at idle priority on CPU. The isolated reference uses an already running rootless Podman machine, the pinned local image and a dedicated GPU reservation. The inspection worker is useful for testing the queue with GLBs. A worker can inspect assets even when generation is deferred.
 
