@@ -39,8 +39,7 @@ use windows::core::Owned;
 #[cfg(windows)]
 use windows::core::PWSTR;
 
-#[cfg(any(windows, test))]
-fn game_origin(path: &str, class: &str) -> bool {
+pub(super) fn game_origin(path: &str, class: &str) -> bool {
     let p = path.to_ascii_lowercase().replace('/', "\\");
     let name = p.rsplit('\\').next().unwrap_or_default();
     if matches!(

@@ -27,14 +27,10 @@ use crate::sdk::Settings;
 use crate::sdk::Variant;
 use eyre::Result;
 use eyre::ensure;
-use std::cell::Cell;
 use std::cell::RefCell;
 use std::env;
 use std::path::Path;
 use std::sync::Arc;
-use std::thread;
-use std::time::Duration;
-use std::time::Instant;
 use tch::Device;
 use teamy_cancellation::CancellationScope;
 
@@ -101,30 +97,6 @@ pub(crate) fn check_environment() -> Result<()> {
             env::var(key).as_deref() == Ok(value),
             "Incorrect {key}. Use scripts/Use-MeshTorch.ps1 -Cuda in a private shell"
         );
-    }
-    Ok(())
-}
-
-thread_local! {
-    // The worker runs successive model phases on its owner thread. The
-    // driver's utilization sample can still include the just-finished phase
-    // for up to one second after its final synchronization.
-    static LAST_KANDINSKY_RELEASE: Cell<Option<Instant>> = const { Cell::new(None) };
-}
-
-fn wait_for_previous_pass(cancel: &CancellationScope) -> Result<()> {
-    // Wait outside the shared mutex. Admission still requires three fresh,
-    // consecutive samples satisfying the same cold-start limits.
-    if let Some(end) = LAST_KANDINSKY_RELEASE.get() {
-        let settle = Duration::from_millis(1100);
-        loop {
-            cancel.bail_if_cancelled()?;
-            let remaining = settle.saturating_sub(end.elapsed());
-            if remaining.is_zero() {
-                break;
-            }
-            thread::sleep(remaining.min(Duration::from_millis(50)));
-        }
     }
     Ok(())
 }
@@ -196,7 +168,6 @@ impl CudaPass {
         cancel: &CancellationScope,
     ) -> Result<Self> {
         check_environment()?;
-        wait_for_previous_pass(cancel)?;
         kandinsky_headroom(0)?;
         let (lease, ceiling_mib) = GpuLease::acquire_kandinsky(client, component, cancel)?;
         cancel.bail_if_cancelled()?;
@@ -322,9 +293,6 @@ impl Drop for CudaPass {
     fn drop(&mut self) {
         if let Err(e) = accelerator(3) {
             tracing::error!(error=%e, "Failed to empty this process's CUDA cache before exit");
-        }
-        if self.kandinsky.is_some() {
-            LAST_KANDINSKY_RELEASE.set(Some(Instant::now()));
         }
     }
 }

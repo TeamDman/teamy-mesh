@@ -19,6 +19,7 @@ use eyre::bail;
 use eyre::ensure;
 #[cfg(windows)]
 use std::io::Error;
+use std::process;
 use std::process::Command;
 use std::thread;
 use std::time::Duration;
@@ -60,6 +61,7 @@ pub(crate) struct GpuLease {
     last_check: Instant,
     board: GpuBoardSamples,
     pass: GpuPass,
+    live_reference: bool,
 }
 
 #[cfg(windows)]
@@ -126,6 +128,8 @@ pub(crate) fn assess_gpu(
         );
         Ok(())
     });
+    // A cancelled board query is not a capacity decision.
+    cancel.bail_if_cancelled()?;
     if let Err(error) = availability {
         report.eligible = false;
         report.reason = Some(report.reason.map_or_else(
@@ -166,13 +170,9 @@ impl Client {
 
 fn sample(cancel: &CancellationScope) -> Result<Sample> {
     let mut command = Command::new("nvidia-smi");
-    command.args([
-        "-i",
-        "0",
-        "--query-gpu=memory.free,memory.total,utilization.gpu",
-        "--format=csv,noheader,nounits",
-    ]);
-    probe(hidden(&mut command), cancel, Duration::from_secs(8))?.parse()
+    command.args(["-i", "0", "-q", "-x"]);
+    let xml = probe(hidden(&mut command), cancel, Duration::from_secs(8))?;
+    Sample::driver(&xml, process::id())
 }
 
 impl GpuLease {
@@ -205,6 +205,7 @@ impl GpuLease {
             last_check: Instant::now(),
             board: GpuBoardSamples::default(),
             pass: GpuPass::Reference,
+            live_reference: false,
         })
     }
     #[cfg(not(windows))]
@@ -245,6 +246,9 @@ impl GpuLease {
             let reading = sample(cancel)?;
             let pending = client.effective_pending_gpu_mib()?;
             let capacity = reading.kandinsky(component, pending)?.native();
+            if let Some(blocker) = capacity.blocker {
+                bail!(CapacityError::Blocked(blocker));
+            }
             ensure!(
                 capacity.room_for_cold_start,
                 CapacityError::Device {
@@ -283,6 +287,9 @@ impl GpuLease {
         let reading = sample(cancel)?;
         let pending = self.client.effective_pending_gpu_mib()?;
         let capacity = reading.kandinsky(component, pending)?.native();
+        if let Some(blocker) = capacity.blocker {
+            bail!(CapacityError::Blocked(blocker));
+        }
         let needed = capacity.required_active_mib(resident);
         ensure!(
             capacity.board_free_mib >= needed,
@@ -339,6 +346,8 @@ impl GpuLease {
             }
             lease.before_stage(settings, "cold launch", None, cancel)?;
         }
+        // Only an admitted Podman reference can own the WSL context.
+        lease.live_reference = pass.native().is_none();
         lease.last_check = Instant::now();
         Ok(lease)
     }
@@ -351,7 +360,7 @@ impl GpuLease {
     ) -> Result<()> {
         cancel.bail_if_cancelled()?;
         game_check()?;
-        let reading = sample(cancel)?;
+        let reading = sample(cancel)?.for_owner(self.live_reference);
         let pending = self.client.effective_pending_gpu_mib()?;
         reading
             .budget(
@@ -368,7 +377,7 @@ impl GpuLease {
         Ok(())
     }
     fn record_capacity(&mut self, cancel: &CancellationScope) -> Result<()> {
-        let reading = sample(cancel)?;
+        let reading = sample(cancel)?.for_owner(self.live_reference);
         let pending = self.client.effective_pending_gpu_mib()?;
         reading.reserve(pending)?;
         reading.record(pending, &mut self.board)?;

@@ -59,6 +59,7 @@ function Assert-OracleColdStart {
     $s=Get-OracleBoard
     $ram=Get-CimInstance Win32_OperatingSystem -Property FreePhysicalMemory,FreeVirtualMemory
     if([math]::Min($ram.FreePhysicalMemory,$ram.FreeVirtualMemory) -lt (($hostLimit+6)*1MB)){throw 'Insufficient host RAM or virtual memory headroom'}
+    if($s.blocker){throw "Deferred $Stage. GPU activity ($($s.blocker))."}
     if(!$s.room_for_cold_start){throw "Deferred $Stage. Need $($s.required_free_mib) MiB including reserve. Available $($s.board_free_mib) MiB at $($s.utilization_percent)% load."}
     $s
 }
@@ -302,6 +303,8 @@ try {
     Invoke-MeshGuardedPod $name ($runner+$mounts+$extra+$launch) 6 3600 {
         $reading=if($observed.First){Assert-OracleColdStart}else{Get-OracleBoard}
         $observed.First=$false
+        # After admission only WSL may represent this container's own CUDA work.
+        if($reading.blocker -and $reading.blocker -cne 'wsl'){throw "GPU activity ($($reading.blocker)). Releasing this isolated stage."}
         $observed.Low=[Math]::Min([long]$observed.Low,[long]$reading.board_free_mib)
         if($reading.pending_mib -gt $pending -or $reading.board_free_mib -lt $floor){throw 'GPU reservation changed. Releasing the isolated stage.'}
     }

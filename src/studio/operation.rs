@@ -171,10 +171,12 @@ pub(crate) fn gpu_message(
             sample.board_free_mib,
             sample.required_free_mib,
             sample.safety_mib,
-            if sample.room_for_cold_start {
-                "Capacity available"
+            if let Some(blocker) = sample.blocker {
+                blocker.to_string()
+            } else if sample.room_for_cold_start {
+                "Capacity available".to_owned()
             } else {
-                "Wait for capacity"
+                "Wait for capacity".to_owned()
             }
         ));
     }

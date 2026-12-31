@@ -48,6 +48,7 @@ mod tests {
     #[test]
     fn temporary_capacity_failures_remain_retryable_after_wrapping() {
         use crate::model::kandinsky::CapacityError;
+        use crate::sdk::GpuBlocker;
         for (error, code) in [
             (
                 CapacityError::Host {
@@ -61,7 +62,7 @@ mod tests {
                     phase: "detail".into(),
                     required_mib: 16974,
                     available_mib: 12000,
-                    utilization: Some(5),
+                    utilization: Some(34),
                 },
                 "gpu_capacity",
             ),
@@ -70,7 +71,17 @@ mod tests {
             assert!(failure.retryable);
             assert_eq!(failure.code, code);
             assert!(failure.message.contains("MiB"));
+            if code == "gpu_capacity" {
+                assert!(failure.message.contains("34% utilization"));
+                assert!(!failure.message.contains("cold start limit"));
+            }
         }
+        let busy = JobError::worker(&eyre::Report::new(CapacityError::Blocked(
+            GpuBlocker::Compute,
+        )));
+        assert!(busy.retryable);
+        assert_eq!(busy.code, "gpu_capacity");
+        assert!(busy.message.contains("compute task"));
     }
     #[test]
     fn grid_diagnostic_survives_wrapped_worker_errors_and_old_records() -> eyre::Result<()> {

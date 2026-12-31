@@ -3,13 +3,17 @@ use crate::model::kandinsky::Capacity;
 use crate::model::kandinsky::Component;
 use crate::sdk::Exporter;
 use crate::sdk::GpuAdmission;
+use crate::sdk::GpuBlocker;
 use crate::sdk::GpuBoardSamples;
 use crate::sdk::NativeStage;
 use crate::sdk::Variant;
 use eyre::Result;
 use eyre::ensure;
 use eyre::eyre;
+#[cfg(test)]
 use std::str::FromStr;
+
+mod driver;
 
 /// A contemporaneous board reading, including other processes and the desktop.
 #[derive(Debug, PartialEq, Eq)]
@@ -17,7 +21,9 @@ pub(super) struct Sample {
     free: u32,
     total: u32,
     utilization: u32,
+    blocker: Option<GpuBlocker>,
 }
+#[cfg(test)]
 impl FromStr for Sample {
     type Err = eyre::Report;
     fn from_str(raw: &str) -> Result<Self> {
@@ -26,21 +32,50 @@ impl FromStr for Sample {
             .split(',')
             .map(|x| x.trim().parse::<u32>())
             .collect::<Result<Vec<_>, _>>()?;
-        ensure!(
-            fields.len() == 3 && fields[1] > 0 && fields[0] <= fields[1] && fields[2] <= 100,
-            "Unexpected GPU telemetry"
-        );
-        Ok(Self {
-            free: fields[0],
-            total: fields[1],
-            utilization: fields[2],
-        })
+        let [free, total, utilization] = fields[..] else {
+            return Err(eyre!("Unexpected GPU telemetry"));
+        };
+        Self::checked(free, total, utilization, None)
     }
 }
 
 impl Sample {
+    /// The isolated reference is visible to the host as WSL. Only its lease
+    /// owner, after successful cold admission, can account for that context.
+    pub(super) fn for_owner(mut self, live_reference: bool) -> Self {
+        if live_reference && self.blocker == Some(GpuBlocker::Wsl) {
+            self.blocker = None;
+        }
+        self
+    }
+
+    fn checked(
+        free: u32,
+        total: u32,
+        utilization: u32,
+        blocker: Option<GpuBlocker>,
+    ) -> Result<Self> {
+        ensure!(
+            total > 0 && free <= total && utilization <= 100,
+            "Unexpected GPU telemetry"
+        );
+        Ok(Self {
+            free,
+            total,
+            utilization,
+            blocker,
+        })
+    }
+
     pub(super) fn kandinsky(&self, component: Component, pending: u32) -> Result<Capacity> {
-        Capacity::measured(component, self.free, self.total, self.utilization, pending)
+        Capacity::measured(
+            component,
+            self.free,
+            self.total,
+            self.utilization,
+            pending,
+            self.blocker,
+        )
     }
     pub(super) fn budget(
         &self,
@@ -120,6 +155,11 @@ impl Sample {
                  Available {free} MiB"
             )
         });
+        let reason = match (self.blocker, reason) {
+            (Some(blocker), Some(memory)) => Some(format!("{blocker}. {memory}")),
+            (Some(blocker), None) => Some(blocker.to_string()),
+            (None, reason) => reason,
+        };
         Ok(GpuAdmission {
             variant,
             exporter,
@@ -145,6 +185,9 @@ impl Sample {
         board.record(self.total, self.free, pending)
     }
     pub(super) fn reserve(&self, pending: u32) -> Result<()> {
+        if let Some(blocker) = self.blocker {
+            return Err(eyre!("{blocker}"));
+        }
         let reserve = GpuAdmission::SAFETY_MIB
             .checked_add(pending)
             .ok_or_else(|| eyre!("GPU reservations exceed capacity"))?;
