@@ -1,0 +1,11 @@
+# SPDX-License-Identifier: MPL-2.0
+# Fetch the pinned package archive only. Build in a separate offline
+# container. No checkout, submodules, authentication or package manager.
+FROM localhost/teamy-mesh-kandinsky-compiler:1 AS archive
+USER 10001:10001
+COPY fetch.py /opt/fetch.py
+RUN python -B /opt/fetch.py
+FROM localhost/teamy-mesh-kandinsky-compiler:1
+COPY --from=archive /tmp/flex.tar.gz /opt/flex.tar.gz
+COPY build.py /opt/build.py
+USER 10001:10001

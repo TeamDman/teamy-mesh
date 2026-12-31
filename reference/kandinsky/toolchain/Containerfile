@@ -1,0 +1,19 @@
+# SPDX-License-Identifier: MPL-2.0
+# Build with --network=none. Extract files only. No maintainer scripts.
+FROM localhost/teamy-mesh-kandinsky-packages:1 AS packages
+FROM localhost/teamy-mesh-kandinsky-runtime:1 AS unpack
+USER 10001:10001
+RUN --mount=type=bind,from=packages,source=/tmp/debs,target=/debs,ro \
+    set -eu; for package in /debs/*.deb; do dpkg-deb -x "$package" /tmp/sysroot; done
+
+FROM localhost/teamy-mesh-kandinsky-runtime:1
+COPY --from=unpack /tmp/sysroot/usr/bin/ /usr/bin/
+COPY --from=unpack /tmp/sysroot/usr/lib/ /usr/lib/
+COPY --from=unpack /tmp/sysroot/usr/libexec/ /usr/libexec/
+COPY --from=unpack /tmp/sysroot/usr/include/ /usr/include/
+COPY --from=unpack /tmp/sysroot/usr/local/cuda-12.8 /usr/local/cuda-12.8
+ENV CUDA_HOME=/usr/local/cuda-12.8 PATH=/usr/local/cuda-12.8/bin:$PATH \
+    TORCH_CUDA_ARCH_LIST=8.9 MAX_JOBS=1 CC=gcc-13 CXX=g++-13
+USER 10001:10001
+RUN g++-13 --version && nvcc --version && \
+    echo 'int main(){return 0;}' >/tmp/check.cu && nvcc -ccbin g++-13 -arch=sm_89 /tmp/check.cu -o /tmp/compile-check

@@ -20,9 +20,11 @@ use crate::asset::ExportPart;
 use crate::asset::Inspection;
 use crate::asset::OverlapCounts;
 use crate::asset::OverlapReport;
+use crate::model::kandinsky::Component;
 use crate::sdk::Backend;
 use crate::sdk::JobSnapshot;
 use crate::sdk::JobState;
+use crate::sdk::ModelProfile;
 use crate::sdk::Progress;
 use crate::sdk::Task;
 use crate::sdk::WorkerStatus;
@@ -43,6 +45,8 @@ pub(super) fn workspace(ui: &mut Ui, r: Rect, frame: &Frame, out: &mut Vec<Comma
     let mut page = area(ui, "main-page", r.shrink2(Vec2::new(20., 16.)), false);
     let state = &frame.window.state;
     let jobs = state.studio.current().page == Page::Jobs;
+    let settings = state.studio.current().settings;
+    let kandinsky = settings.profile == ModelProfile::Kandinsky3d;
     ScrollArea::vertical()
         .id_salt(if jobs { "job-list" } else { "settings-page" })
         .auto_shrink([false, false])
@@ -52,7 +56,7 @@ pub(super) fn workspace(ui: &mut Ui, r: Rect, frame: &Frame, out: &mut Vec<Comma
                 ui.heading(if jobs {
                     "Jobs & revisions"
                 } else {
-                    "Generation worker"
+                    "Model setup"
                 });
                 if button(ui, "Refresh", false).clicked() {
                     out.push(Command::Edit(Action::Refresh));
@@ -73,7 +77,21 @@ pub(super) fn workspace(ui: &mut Ui, r: Rect, frame: &Frame, out: &mut Vec<Comma
                     ui.label(RichText::new(notice).color(TEXT));
                     ui.add_space(8.);
                 }
-                if ui.available_width() >= 1020. {
+                ui.horizontal_wrapped(|ui| {
+                    for profile in ModelProfile::ALL {
+                        if button(ui, profile.title(), settings.profile == profile).clicked()
+                            && settings.profile != profile
+                        {
+                            let mut next = settings;
+                            next.profile = profile;
+                            out.push(Command::Edit(Action::Settings(next)));
+                        }
+                    }
+                });
+                ui.add_space(12.);
+                if kandinsky {
+                    kandinsky_setup(ui, frame, setup, out);
+                } else if ui.available_width() >= 1020. {
                     ui.columns(2, |columns| {
                         let left = &mut columns[0];
                         left.set_max_width((left.available_width() - 10.).max(1.));
@@ -96,6 +114,194 @@ pub(super) fn workspace(ui: &mut Ui, r: Rect, frame: &Frame, out: &mut Vec<Comma
                 }
             }
         });
+}
+
+fn kandinsky_worker(ui: &mut Ui, frame: &Frame, setup: &Setup, out: &mut Vec<Command>) {
+    use crate::model::kandinsky::Inventory;
+    let worker = &frame.window.state.worker;
+    let textured = frame
+        .window
+        .state
+        .studio
+        .current()
+        .settings
+        .kandinsky
+        .textured();
+    let ready = Inventory::required(&setup.inventory, textured).is_ok();
+    let wide = ui.available_width() >= 555.;
+    let summary = if textured {
+        "Native CUDA · 50 coarse, 30 detail and 20 texture steps"
+    } else {
+        "Native CUDA · geometry only · 50 coarse and 30 detail steps"
+    };
+    ui.horizontal_wrapped(|ui| {
+        if worker.running {
+            ui.colored_label(
+                MINT,
+                format!(
+                    "{}   ·   capacity {}",
+                    worker.backend.name(),
+                    worker.capacity
+                ),
+            );
+            if ui
+                .add_enabled(
+                    !worker.stopping && !frame.worker_busy,
+                    egui::Button::new("Stop worker"),
+                )
+                .clicked()
+            {
+                out.push(Command::Edit(Action::Stop));
+            }
+            if worker.backend != Backend::NativeKandinsky {
+                ui.label(muted("Stop the current worker to switch to Kandinsky3D."));
+            } else if button(ui, "Studio", false).clicked() {
+                out.push(Command::Edit(Action::Navigate(Page::Viewport)));
+            }
+        } else {
+            if super::theme::primary(
+                ui,
+                "Start worker",
+                152.,
+                ready
+                    && !frame.worker_busy
+                    && setup.native_issue.is_none()
+                    && setup.gpu_issue.is_none(),
+            )
+            .on_hover_text("worker start --backend native-kandinsky")
+            .clicked()
+            {
+                out.push(Command::Edit(Action::Start(Backend::NativeKandinsky)));
+            }
+            if wide {
+                ui.label(muted(summary));
+            }
+        }
+    });
+    if !wide && !worker.running {
+        ui.label(muted(summary));
+    }
+    if let Some(issue) = setup.native_issue.as_ref().or(setup.gpu_issue.as_ref()) {
+        ui.colored_label(WARN, issue);
+    }
+    if let Some(issue) = worker.reason.as_deref().filter(|s| *s != "Worker stopped") {
+        ui.colored_label(WARN, issue);
+    }
+}
+
+fn texture_cache(ui: &mut Ui, frame: &Frame, setup: &Setup, out: &mut Vec<Command>) {
+    use crate::sdk::TextureCache;
+    let selected = setup.config.texture_cache;
+    ui.add_space(8.);
+    caption(ui, "TEXTURE MEMORY");
+    ui.add_enabled_ui(
+        !frame.window.state.worker.running && !frame.worker_busy,
+        |ui| {
+            ui.horizontal_wrapped(|ui| {
+                for (policy, label) in [
+                    (TextureCache::Auto, "Auto"),
+                    (TextureCache::Stream, "Stream"),
+                ] {
+                    let active = selected == policy;
+                    if button(ui, label, active).clicked() && !active {
+                        out.push(Command::Edit(Action::Configure(
+                            ConfigChange::TextureCache(policy),
+                        )));
+                    }
+                }
+            });
+        },
+    );
+    ui.label(muted(match selected {
+        TextureCache::Auto => "Reuse weights in up to 4.25 GiB of spare RAM during texture sampling. Release them under memory pressure.",
+        TextureCache::Stream => "Read deferred weights from disk every step. Uses less RAM and may take longer.",
+    }));
+}
+
+fn kandinsky_setup(ui: &mut Ui, frame: &Frame, setup: &Setup, out: &mut Vec<Command>) {
+    let state = &frame.window.state;
+    kandinsky_worker(ui, frame, setup, out);
+    ui.add_space(8.);
+    caption(ui, "LOCAL MODEL FILES");
+    if let Ok(path) = setup.config.kandinsky_path() {
+        short(ui, &path.display().to_string());
+    }
+    if let Some(issue) = &setup.weight_issue {
+        ui.colored_label(WARN, issue);
+    }
+    ui.horizontal_wrapped(|ui| {
+        if ui
+            .add_enabled(
+                !state.worker.running && !frame.worker_busy,
+                egui::Button::new("Choose cache folder"),
+            )
+            .clicked()
+        {
+            out.push(Command::Pick(Picker::KandinskyRoot));
+        }
+        if button(ui, "Check sizes", false).clicked() {
+            out.push(Command::Edit(Action::Configure(ConfigChange::Validate)));
+        }
+    });
+    if state.worker.running {
+        ui.label(muted(
+            "Stop the worker before changing model paths or memory settings.",
+        ));
+    }
+    ui.add_space(6.);
+    let textured = state.studio.current().settings.kandinsky.textured();
+    for inventory in &setup.inventory {
+        let optional = !textured && inventory.component == Component::Texture;
+        let ready = inventory.issues.is_empty();
+        egui::Frame::new()
+            .fill(PANEL)
+            .inner_margin(8)
+            .corner_radius(8)
+            .show(ui, |ui| {
+                ui.set_min_width(ui.available_width());
+                ui.horizontal_wrapped(|ui| {
+                    ui.strong(inventory.component.title());
+                    ui.colored_label(
+                        if ready {
+                            MINT
+                        } else if optional {
+                            MUTED
+                        } else {
+                            WARN
+                        },
+                        format!("{} / {} files", inventory.files, inventory.expected_files),
+                    );
+                    let centi_gb = (inventory.bytes + 5_000_000) / 10_000_000;
+                    ui.label(muted(format!(
+                        "{}.{:02} GB",
+                        centi_gb / 100,
+                        centi_gb % 100
+                    )));
+                    if ready && ui.available_width() > 110. {
+                        ui.label(muted("Sizes match"));
+                    }
+                });
+                if optional && !ready {
+                    ui.label(muted("Optional for geometry only"));
+                } else if let Some(reason) = inventory.issues.first() {
+                    ui.label(muted(reason));
+                }
+            });
+    }
+    ui.add_space(8.);
+    ui.label(muted(
+        "Choose Geometry only or Textured in Studio. Both require the licensed DINOv3 encoder and geometry files. Textured also requires the six-view weights.",
+    ));
+    if textured {
+        texture_cache(ui, frame, setup, out);
+    }
+    if let Some(path) = &setup.jobs_path {
+        ui.add_space(12.);
+        caption(ui, "LOCAL JOB HISTORY");
+        short(ui, &path.display().to_string());
+        ui.label(muted("Mesh keeps each source, GLB and recovery checkpoints here. Choosing an output folder saves another copy of the GLB."));
+        ui.label(muted("Checkpoints can take several GiB. They stay available for retries until you remove them."));
+    }
 }
 
 fn worker_panel(ui: &mut Ui, frame: &Frame, setup: &Setup, out: &mut Vec<Command>) {
@@ -161,6 +367,9 @@ fn revisions(ui: &mut Ui, state: &Snapshot, out: &mut Vec<Command>) {
                 ui.label(muted(stage.label()));
             }
             gpu_history(ui,job);
+            if let Some(step)=job.progress.kandinsky_checkpoint{
+                ui.label(muted(step.label())).on_hover_text("On retry, Mesh verifies the saved state, source, seed and stage inputs.");
+            }
             if let Some(step) = job.last_checkpoint {
                 ui.label(muted(step.label())).on_hover_text(
                     "A native retry checks the device, saved steps and their inputs before resuming.",
@@ -189,12 +398,14 @@ fn revisions(ui: &mut Ui, state: &Snapshot, out: &mut Vec<Command>) {
                         ui.label(muted(format!("PEC   ·   {} charts   ·   {} conformal   ·   {} splits",uv.projected+uv.conformal,uv.conformal,uv.splits)))
                             .on_hover_text(format!("{} projected texels and {} filled texels across {} original regions",uv.covered_texels,uv.filled_texels,uv.regions));
                     }
-                    if result.reused_surface == Some(true) {
+                    if let Some(origin) = &job.geometry_source {
+                        ui.label(muted(format!("Shape from #{}", origin.short_id()))).on_hover_text(&origin.sha256);
+                    } else if result.reused_surface == Some(true) {
                         ui.label(muted("Reused reduced surface and source index"));
                     } else if result.reused_index == Some(true) {
                         ui.label(muted("Reused geometry, materials and index"));
                     } else if result.reused_decode == Some(true) {
-                        ui.label(muted("Reused geometry and materials"));
+                        ui.label(muted(if job.settings.profile==ModelProfile::Kandinsky3d{"Restored detail surface"}else{"Reused geometry and materials"}));
                     } else if let Some(warm) = result.warm {
                         ui.label(muted(if warm { "Warm model" } else { "Cold load" }));
                     }
@@ -247,14 +458,52 @@ fn revision_controls(
             )
             .clicked()
         {
-            out.push(Command::Edit(Action::Navigate(Page::Setup)));
+            out.push(Command::Edit(Action::JobSetup(job.id.clone())));
         }
         return;
     }
     let retry = matches!(job.state, JobState::Cancelled | JobState::Failed);
+    if !retry
+        && job.backend == Some(Backend::NativeKandinsky)
+        && job.capability == Task::GenerateMesh
+    {
+        if job.can_add_textures()
+            && ui
+                .button("Add textures")
+                .on_hover_text(
+                    "Use this shape and its source for a new textured GLB. Skip the shape passes.",
+                )
+                .clicked()
+        {
+            out.push(Command::Edit(Action::AddTextures(job.id.clone())));
+        }
+        if ui
+            .button(if job.geometry_source.is_some() {
+                "Redo textures"
+            } else {
+                "Run again"
+            })
+            .on_hover_text(if job.geometry_source.is_some() {
+                "Repeat the texture passes from the same shape, source and settings."
+            } else {
+                "Run all selected passes from the saved image and settings, including geometry."
+            })
+            .clicked()
+        {
+            out.push(Command::Edit(Action::StartOver(job.id.clone())));
+        }
+        return;
+    }
     let title = if retry { "Retry" } else { "New revision" };
     if ui.button(title).clicked() {
         out.push(Command::Edit(Action::Retry(job.id.clone())));
+    }
+    if retry && job.capability == Task::GenerateMesh && worker.backend.native()
+        && ui.button(if job.geometry_source.is_some() { "Restart textures" } else { "Start over" })
+            .on_hover_text("Repeat from the saved inputs without checkpoints. A texture revision keeps its original shape.")
+            .clicked()
+    {
+        out.push(Command::Edit(Action::StartOver(job.id.clone())));
     }
 }
 
@@ -279,6 +528,9 @@ fn gpu_history(ui: &mut Ui, job: &JobSnapshot) {
 
 fn worker(ui: &mut Ui, state: &Snapshot, setup: &Setup, out: &mut Vec<Command>) {
     let runtime = &state.worker;
+    if runtime.running && runtime.backend == Backend::NativeKandinsky {
+        ui.label(muted("Stop the Kandinsky3D worker to switch to TRELLIS.2."));
+    }
     let can_start =
         (setup.weight_issue.is_none() || setup.alternative.is_some()) && setup.gpu_issue.is_none();
     if let Some(issue) = &setup.gpu_issue
@@ -313,11 +565,20 @@ fn worker(ui: &mut Ui, state: &Snapshot, setup: &Setup, out: &mut Vec<Command>) 
         });
     } else {
         ui.label(
-            RichText::new("TRELLIS.2   /   offline")
+            RichText::new("TRELLIS.2    ·    Worker stopped")
                 .size(17.)
                 .color(TEXT),
         );
-        ui.label(muted("Choose one worker for this profile. Check GPU reads available memory without loading a model."));
+        ui.label(muted(
+            if setup.weight_issue.is_none()
+                && setup.native_issue.is_none()
+                && setup.gpu_issue.is_none()
+            {
+                "Local files and native worker found. Choose Start session to generate on the GPU."
+            } else {
+                "Choose a worker for this profile. Use Check GPU to see available memory."
+            },
+        ));
         ui.add_space(6.);
         worker_choices(ui, setup.native_issue.is_none(), can_start, out);
     }
@@ -511,6 +772,12 @@ fn configuration(ui: &mut Ui, setup: &Setup, out: &mut Vec<Command>) {
 
 fn maps(ui: &mut Ui, report: &Inspection, images: &Images, out: &mut Vec<Command>) {
     ui.heading("Material maps");
+    if report.embedded_maps.is_empty() {
+        ui.label(muted(
+            "Geometry only. The viewport uses neutral shading. This file has no UVs or textures.",
+        ));
+        return;
+    }
     ui.label(muted(format!(
         "Two embedded PNGs   ·   {} × {} px",
         report.texture_size[0], report.texture_size[1]
@@ -551,7 +818,7 @@ fn maps(ui: &mut Ui, report: &Inspection, images: &Images, out: &mut Vec<Command
         );
     }
 }
-fn intersections(ui: &mut Ui, report: &OverlapReport, out: &mut Vec<Command>) {
+fn intersections(ui: &mut Ui, report: &OverlapReport, textured: bool, out: &mut Vec<Command>) {
     ui.horizontal_wrapped(|ui| {
         ui.heading("Intersections");
         if ui.button("Back to topology").clicked() {
@@ -616,6 +883,11 @@ fn intersections(ui: &mut Ui, report: &OverlapReport, out: &mut Vec<Command>) {
             }
         });
     };
+    if !textured {
+        section(ui, "Surface intersections", &report.geometry, true);
+        ui.label(muted("Geometry only. No UV check applies."));
+        return;
+    }
     if ui.available_width() >= 570. {
         ui.columns(2, |cols| {
             section(
@@ -677,7 +949,11 @@ fn topology_header(ui: &mut Ui, report: &Inspection, out: &mut Vec<Command>) {
             }
         }
     }
-    ui.label(muted("Counts use exact positions welded across UV seams."));
+    ui.label(muted(if report.embedded_maps.is_empty() {
+        "Geometry only. Shading normals are generated for the viewport."
+    } else {
+        "Counts use exact positions welded across UV seams."
+    }));
     ui.add_space(8.);
 }
 
@@ -721,7 +997,7 @@ pub(super) fn inspect(
                         out,
                     );
                 } else {
-                    intersections(ui, scan, out);
+                    intersections(ui, scan, !report.embedded_maps.is_empty(), out);
                 }
             } else {
                 topology_header(ui, report, out);
@@ -747,6 +1023,14 @@ pub(super) fn inspect(
                         .striped(true)
                         .show(ui, |ui| {
                             for &(name, value, alert) in group {
+                                if report.embedded_maps.is_empty()
+                                    && matches!(
+                                        name,
+                                        "Opposed normals" | "Collapsed UVs" | "Non-unit normals"
+                                    )
+                                {
+                                    continue;
+                                }
                                 ui.label(name);
                                 ui.colored_label(
                                     if alert && value > 0 { WARN } else { TEXT },

@@ -38,8 +38,10 @@ pub enum StudioCommand {
     Cutout(super::cutout::StudioCutoutArgs),
     /// Select the output parent or reset to internal storage.
     Folder(super::folder::StudioFolderArgs),
-    /// Open a revision tab by its job ID.
+    /// Open a revision or apply a Jobs action by ID.
     Job(super::job::StudioJobArgs),
+    /// Prepare `Kandinsky3D` input and inspect the exact mask and token counts.
+    Prepare(super::prepare::StudioPrepareArgs),
     /// Submit the current input and settings to the running worker.
     Generate(super::generate::StudioGenerateArgs),
     /// Export the active GLB or a PNG material map.

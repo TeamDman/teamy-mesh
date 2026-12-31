@@ -1,6 +1,7 @@
 use super::AttentionLayout;
 use super::FlowTransfer;
 use super::GpuBoardSamples;
+use super::TextureTransfer;
 use facet::Facet;
 
 /// One timed model stage's private `PyTorch` allocator measurements.
@@ -15,6 +16,9 @@ pub struct GpuStageMemory {
     /// Host cache and upload counters on supervised Turbo sampler passes.
     #[facet(default,skip_serializing_if=Option::is_none)]
     pub flow_transfer: Option<FlowTransfer>,
+    /// Cumulative transfers during a Kandinsky texture pass, separate from its peak.
+    #[facet(default,skip_serializing_if=Option::is_none)]
+    pub texture_transfer: Option<TextureTransfer>,
     /// Optional device-wide evidence. Separate from allocator measurements.
     #[facet(default)]
     pub board: Option<GpuBoardSamples>,
@@ -46,6 +50,11 @@ impl GpuStageMemory {
             && self
                 .session_pid
                 .is_none_or(|pid| pid > 0 && self.allocator_ceiling_mib.is_some())
+            && self.texture_transfer.is_none_or(|data| {
+                self.allocator_ceiling_mib.is_some()
+                    && data.valid(&self.stage)
+                    && self.peak_allocated_bytes >= TextureTransfer::BLOCK_BYTES
+            })
             && self.flow_transfer.is_none_or(|data| {
                 self.allocator_ceiling_mib.is_some()
                     && data.valid(&self.stage)
@@ -103,6 +112,7 @@ mod tests {
             attention_layout: None,
             session_pid: None,
             flow_transfer: None,
+            texture_transfer: None,
         };
         assert!(row.valid());
         row.residual_page_bytes = Some(13469 * 1536 * 2);
@@ -148,6 +158,7 @@ mod tests {
             attention_layout: None,
             session_pid: None,
             flow_transfer: None,
+            texture_transfer: None,
         };
         assert!(row.valid());
         row.allocator_ceiling_mib = Some(0);

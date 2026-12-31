@@ -1,3 +1,4 @@
+use super::GeometrySource;
 use super::JobId;
 use super::Settings;
 use super::Task;
@@ -16,4 +17,7 @@ pub struct JobSpec {
     /// submissions always have separate checkpoint stores.
     #[facet(default)]
     pub recovery_id: Option<JobId>,
+    /// Optional, immutable parent of an explicitly requested texture revision.
+    #[facet(default, skip_serializing_if=Option::is_none)]
+    pub geometry_source: Option<GeometrySource>,
 }

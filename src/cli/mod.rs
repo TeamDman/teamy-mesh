@@ -100,7 +100,7 @@ pub enum Command {
     Cache(CacheArgs),
     /// Home-related commands.
     Home(HomeArgs),
-    /// Inspect a textured GLB and audit its topology.
+    /// Inspect a static GLB and audit its topology.
     Inspect(InspectArgs),
     /// Remove an edge-connected solid background from a PNG.
     Cutout(cutout::CutoutArgs),

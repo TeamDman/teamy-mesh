@@ -4,6 +4,7 @@ mod activation;
 mod coarse_control;
 mod cuda_child;
 mod cuda_dense;
+pub mod kandinsky;
 mod page_plan;
 #[cfg(any(test, mesh_cuda_warp))]
 mod query_pages;
@@ -21,6 +22,8 @@ mod session_protocol;
 mod session_runner;
 mod session_scope;
 mod session_weights;
+#[cfg(mesh_cuda_warp)]
+pub(crate) use cuda_pass::check_environment;
 pub(crate) use cuda_pass::sample_cuda;
 pub(crate) use session_protocol::SessionTask;
 pub(crate) use session_runner::serve_session;
@@ -29,8 +32,9 @@ mod native_job;
 mod pipeline;
 mod recovery;
 mod runtime;
+use super::comparison::comparison;
 pub(crate) use runtime::NativeRuntime;
-mod comparison;
+pub(crate) use runtime::kandinsky_headroom;
 mod decoded_mesh;
 mod encoder;
 mod euler;

@@ -1,4 +1,6 @@
 use super::gpu_pass::GpuPass;
+use crate::model::kandinsky::Capacity;
+use crate::model::kandinsky::Component;
 use crate::sdk::Exporter;
 use crate::sdk::GpuAdmission;
 use crate::sdk::GpuBoardSamples;
@@ -37,6 +39,9 @@ impl FromStr for Sample {
 }
 
 impl Sample {
+    pub(super) fn kandinsky(&self, component: Component, pending: u32) -> Result<Capacity> {
+        Capacity::measured(component, self.free, self.total, self.utilization, pending)
+    }
     pub(super) fn budget(
         &self,
         variant: Variant,

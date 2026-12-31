@@ -33,6 +33,8 @@ pub enum Action {
     ClearFolder,
     Job(JobId),
     Generate,
+    /// Recompute Kandinsky image conditioning without invoking a model.
+    Prepare,
     Retry(JobId),
     Cancel(JobId),
     Export(ExportTarget),
@@ -47,4 +49,10 @@ pub enum Action {
     /// Show a pair of intersecting faces by their original zero-based IDs.
     Pair([usize; 2]),
     ClearPair,
+    /// Create a revision independent of all previous native checkpoints.
+    StartOver(JobId),
+    /// Select the revision's model and show its matching worker setup.
+    JobSetup(JobId),
+    /// Start a distinct texture revision from a saved Kandinsky shape.
+    AddTextures(JobId),
 }

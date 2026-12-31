@@ -92,7 +92,7 @@ fn no_links(value: &Value) -> Result<()> {
     Ok(())
 }
 
-fn identity(node: &Value) -> Result<()> {
+fn identity(node: &Value, container: bool) -> Result<()> {
     let object = node
         .as_object()
         .ok_or_else(|| eyre!("Expected a GLB node"))?;
@@ -100,8 +100,8 @@ fn identity(node: &Value) -> Result<()> {
         ensure!(
             matches!(
                 key.as_str(),
-                "mesh" | "name" | "extras" | "rotation" | "scale" | "translation" | "matrix"
-            ),
+                "name" | "extras" | "rotation" | "scale" | "translation" | "matrix"
+            ) || key.as_str() == if container { "children" } else { "mesh" },
             "Unsupported node property {}",
             key.as_str()
         );
@@ -165,8 +165,23 @@ impl<'a> Glb<'a> {
             size <= bin.len() && bin.len() - size <= 3,
             "GLB binary length mismatch"
         );
-        let node = doc.only("nodes")?;
-        identity(node)?;
+        // trimesh can add one identity world node. Allow only a single
+        // edge to one identity mesh, with no extra nodes or transforms.
+        let node = match doc.field("nodes")?.list()? {
+            [mesh] => mesh,
+            [world, mesh] => {
+                identity(world, true)?;
+                ensure!(
+                    world.only("children")?.uint()? == 1,
+                    "Expected a single mesh child"
+                );
+                mesh
+            }
+            _ => {
+                eyre::bail!("Expected one mesh node and an optional identity parent");
+            }
+        };
+        identity(node, false)?;
         ensure!(
             node.index("mesh")? == 0
                 && doc.default_index("scene", 0)? == 0
@@ -339,6 +354,24 @@ impl<'a> Glb<'a> {
             "Unsupported GLB vertex attributes"
         );
         let positions = self.vectors(attrs.index("POSITION")?, cancel)?;
+        if attrs.maybe("NORMAL").is_none() && attrs.maybe("TEXCOORD_0").is_none() {
+            ensure!(
+                primitive.maybe("material").is_none()
+                    && ["materials", "textures", "images", "samplers"]
+                        .iter()
+                        .all(|key| self.doc.maybe(key).is_none()),
+                "A position-only mesh cannot declare material resources"
+            );
+            let faces = self.faces(primitive.index("indices")?, positions.len(), cancel)?;
+            let generator = self
+                .doc
+                .field("asset")?
+                .maybe("generator")
+                .map(Node::string)
+                .transpose()?
+                .map(str::to_owned);
+            return Asset::bare(positions, faces, generator, self.bytes, cancel);
+        }
         let normals = self.vectors(attrs.index("NORMAL")?, cancel)?;
         let uv = self.vectors(attrs.index("TEXCOORD_0")?, cancel)?;
         ensure!(
@@ -387,6 +420,7 @@ impl<'a> Glb<'a> {
         );
         cancel.bail_if_cancelled()?;
         Ok(Asset {
+            has_material: true,
             positions,
             normals,
             uv,

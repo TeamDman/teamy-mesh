@@ -2,8 +2,8 @@ use std::array::from_fn;
 
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct OverlapBounds<const D: usize> {
-    pub(super) low: [f32; D],
-    pub(super) high: [f32; D],
+    pub(crate) low: [f32; D],
+    pub(crate) high: [f32; D],
 }
 
 impl<const D: usize> OverlapBounds<D> {

@@ -93,6 +93,33 @@ fn compile_warp(sdk: &Path, compiler: &Path) -> Result<(), String> {
     let host = compiler.parent().ok_or("Missing compiler directory")?;
     cargo_instruction(format_args!("rerun-if-changed={source}"));
     cargo_instruction(format_args!(
+        "rerun-if-changed=src/model/native/kandinsky/field.cuh"
+    ));
+    cargo_instruction(format_args!(
+        "rerun-if-changed=src/model/native/kandinsky/coarse_tree.cuh"
+    ));
+    cargo_instruction(format_args!(
+        "rerun-if-changed=src/model/native/kandinsky/convolution.cuh"
+    ));
+    cargo_instruction(format_args!(
+        "rerun-if-changed=src/model/native/kandinsky/orientation.cuh"
+    ));
+    cargo_instruction(format_args!(
+        "rerun-if-changed=src/model/native/kandinsky/reduction.cuh"
+    ));
+    cargo_instruction(format_args!(
+        "rerun-if-changed=src/model/native/kandinsky/anchors.cuh"
+    ));
+    cargo_instruction(format_args!(
+        "rerun-if-changed=src/model/native/kandinsky/marching.cuh"
+    ));
+    cargo_instruction(format_args!(
+        "rerun-if-changed=src/model/native/kandinsky/grid.cuh"
+    ));
+    cargo_instruction(format_args!(
+        "rerun-if-changed=src/model/native/kandinsky/rows.cuh"
+    ));
+    cargo_instruction(format_args!(
         "rerun-if-changed=src/model/native/warp_driver.cpp"
     ));
     cargo_instruction(format_args!("rerun-if-changed={}", nvcc.display()));

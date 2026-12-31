@@ -1,6 +1,6 @@
 # Teamy Mesh
 
-Open a transparent PNG, generate a textured TRELLIS.2 model, inspect its topology, then export the GLB or either material map. The Windows studio, command line and Rust SDK share the same jobs and resources. Asset inspection and rendering run locally without weights, a worker, Python or a network connection.
+Open a transparent PNG, choose TRELLIS.2 or [Kandinsky3D](docs/kandinsky3d.md), inspect the generated mesh and export a GLB or embedded material map. The Windows studio, command line and Rust SDK share the same jobs and resources. Asset inspection and rendering run locally without weights, a worker, Python or a network connection.
 
 ## Open the studio
 
@@ -13,6 +13,10 @@ From PowerShell 7.4 or later, use the checkout and Cargo target where the applic
 ```
 
 Use `./mesh.ps1` for the saved studio or `./mesh.ps1 gui --isolated` for an empty session. This launcher forwards any arguments to the built executable. It reads the active Cargo target, or a private `.scratch/cargo-target` path when the target is unset. The private path must identify a checkout-specific Cargo cache with a matching `.workspace-manifest` owner. `gui --image .\vessel.png --output .\exports` starts with a selected source and destination. `gui --glb .\model.glb` opens a textured GLB directly. Demo files come from the adjacent Teamy Docs development cache. They are excluded from this repository.
+
+If the installed executable predates Kandinsky3D, use `./mesh.ps1 -Preview` for the two-model checkout. Older executables cannot decode a `native-kandinsky` worker record or job. The switch selects a separate persistent `studio-preview` directory under the local application data folder for TeamDman/teamy-mesh. Supply the switch before every command for that profile, for example `./mesh.ps1 -Preview model profiles`. Configure its paths once with `./mesh.ps1 -Preview config set --weights $weights --dino $dino --kandinsky-root $cache`. No weights need to be copied. The launcher restores the caller's environment on return. Close an earlier generation worker before changing profiles.
+
+To inspect the shape before spending time on texture generation, select **Kandinsky3D** and **Geometry only**. In **Setup**, check the files and GPU, then start the Kandinsky3D worker. Generate the shape in Studio. In **Jobs**, choose **Add textures** on the finished shape to generate a separate textured revision. The original GLB stays available.
 
 For the local native example in this checkout, run `./mesh.ps1 gui --glb .\.scratch\tea-caddy-native-pec.glb`. It opens a 20,000-triangle Rust export with two 1024 px maps. This untracked synthetic result is separate from the archived Hybrid demo.
 
@@ -48,6 +52,24 @@ cargo build --locked --offline --no-default-features --features native-encoder -
 For the optional BF16 worker, set `$env:TEAMY_MESH_BUILD_WARP = '1'` before that native build. It uses the existing CUDA toolkit and MSVC to compile the RTX 4090 attention kernel. The studio locates this sibling executable when starting any native worker. Its Rust inference path uses LibTorch operators. A cold native generation requires 21 GiB of free RAM and Windows commit capacity. Allow several hours for CPU execution. The single-thread caddy test took about six hours. The isolated Turbo Hybrid GPU worker took 180.6 seconds cold and a median 26.1 seconds warm. The [measured results](docs/qualification.md#measured-native-generation) show differences in texture and label detail. See the [native pipeline](docs/native.md) for numerical tests and intermediate formats.
 
 ## Select a worker
+
+`model profiles` lists the two model families. Choose the family before starting its worker. A mismatched worker rejects submissions. Use `worker stop` before changing workers or cache paths.
+
+### Kandinsky3D
+
+The [native Kandinsky3D worker](docs/kandinsky3d.md) requires its own ViT-H+ encoder and CUDA build. Set `$kandinsky` to the local cache directory. With the checkout's preview profile, run these commands from the repo root in PowerShell 7.4 or later.
+
+```powershell
+.\mesh.ps1 -Preview config set --kandinsky-root $kandinsky
+.\mesh.ps1 -Preview model kandinsky-check --verify
+.\mesh.ps1 -Preview model kandinsky-capacity --native --component geometry
+.\mesh.ps1 -Preview worker start --backend native-kandinsky --capacity 2
+.\mesh.ps1 -Preview
+```
+
+Choose **Kandinsky3D** on the source tab. The qualified device is an RTX 4090. The native pipeline checks for at least 16,974 MiB of free GPU memory plus any pending reservations before a cold full-size pass. That budget includes a 2 GiB reserve. See the [job and SDK examples](docs/kandinsky3d.md#job-contract) for image submission, cancellation and texture revisions.
+
+### TRELLIS.2
 
 For an installed Windows build, place the separately built `teamy-mesh-native.exe` next to `teamy-mesh.exe` for native generation. The desktop executable can inspect GLBs on its own. Explorer can start Mesh in a different directory from your shell. Save the existing cache paths once in your profile so both launches find the same files. Substitute your local cache root below.
 
@@ -87,7 +109,7 @@ Check the intended GPU option before submitting. Each command samples the board 
 & $mesh --output-format json model admission --variant turbo --exporter hybrid
 ```
 
-All five native CUDA choices need 8,862 MiB free before additional reservations. The isolated Turbo Hybrid path needs 20,294 MiB. Both [budgets](docs/native.md#gpu-admission) include a 2 GiB reserve and account for live applications such as Transcriber. A detached worker checks game process origins when the foreground is unavailable. A [seven-stage repeat](docs/qualification.md#native-repeat-with-enforced-allocator-ceilings) took 418 seconds. A [nine-stage run](docs/qualification.md#nine-stage-native-cuda-worker) took 386 seconds and produced a clean 20,000-triangle GLB. Both of these float32 results showed a smeared front emblem on the test caddy. The [BF16 worker](docs/qualification.md#native-cuda-bf16-with-fused-normal-draws) preserved the emblem in 449 seconds. Both DINO embeddings, both occupancy masks and all four sampler outputs matched the isolated reference exactly on that fixture. The decoders and the Rust exporter have separate comparisons. All experimental CUDA modes stop on inputs exceeding the tested cell bounds.
+All five TRELLIS.2 native CUDA choices need 8,862 MiB free before additional reservations. The isolated Turbo Hybrid path needs 20,294 MiB. Both [budgets](docs/native.md#gpu-admission) include a 2 GiB reserve and account for live applications such as Transcriber. A detached worker checks game process origins when the foreground is unavailable. A [seven-stage repeat](docs/qualification.md#native-repeat-with-enforced-allocator-ceilings) took 418 seconds. A [nine-stage run](docs/qualification.md#nine-stage-native-cuda-worker) took 386 seconds and produced a clean 20,000-triangle GLB. Both of these float32 results showed a smeared front emblem on the test caddy. The [BF16 worker](docs/qualification.md#native-cuda-bf16-with-fused-normal-draws) preserved the emblem in 449 seconds. Both DINO embeddings, both occupancy masks and all four sampler outputs matched the isolated reference exactly on that fixture. The decoders and the Rust exporter have separate comparisons. All experimental CUDA modes stop on inputs exceeding the tested cell bounds.
 
 For new inputs the BF16 workers accept up to 3,269 occupied cells in the coarse grid and 13,422 in the fine grid. The two larger caddy masks are qualified by exact digest. Other inputs can stop after decoding a grid, even with ample free VRAM. Studio shows the counts and offers **View grid** and **Change image**. The CLI and SDK return a [structured `grid_limit` error](docs/contract.md#submit-and-observe). Check the cutout or try a different seed. Lowering the export triangle budget has no effect on these grids. A CPU run is a separate, explicitly selected recipe and can yield different results.
 
@@ -184,4 +206,4 @@ See [window control](docs/studio.md) for all semantic actions and [provider v1](
 - [Architecture, local dependencies and licenses](docs/design.md)
 - [CLI template foundations](docs/terminal-foundation.md)
 
-This source is local and unpublished. The project does not include model weights, licensed DINOv3 files, user images or the Podman image. Model and reference software licenses apply separately.
+The project does not include model weights, licensed DINOv3 files, user images or the Podman image. Model and reference software licenses apply separately.

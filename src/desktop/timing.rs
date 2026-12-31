@@ -15,6 +15,7 @@ use super::theme::label;
 use super::theme::muted;
 use super::views::area;
 use crate::sdk::AttentionLayout;
+use crate::sdk::Backend;
 use crate::sdk::GpuStageMemory;
 use crate::sdk::JobSnapshot;
 use crate::sdk::Progress;
@@ -36,6 +37,7 @@ struct Stage<'a> {
     seconds: f64,
     device: Option<&'a GpuStageMemory>,
     order: u8,
+    restored: bool,
 }
 
 impl<'a> Stage<'a> {
@@ -68,6 +70,40 @@ impl<'a> Stage<'a> {
             seconds,
             device: measurements.iter().find(|row| row.stage == device_key),
             order,
+            restored: false,
+        }
+    }
+
+    fn kandinsky(name: &'a str, seconds: f64, measurements: &'a [GpuStageMemory]) -> Self {
+        let prior = name.strip_prefix("restored ");
+        let key = prior.unwrap_or(name);
+        let (order, title, device_key) = match key {
+            "retained-geometry" => (6, "Saved shape", ""),
+            "image" => (0, "Image encoding", "Kandinsky3D ViT-H+"),
+            "coarse-flow" => (1, "Coarse flow", "Kandinsky3D coarse flow"),
+            "coarse-surface" => (2, "Coarse surface", "Kandinsky3D coarse decoder"),
+            "anchors" => (3, "Anchors", "Kandinsky3D anchor lattice"),
+            "detail-flow" => (4, "Detail flow", "Kandinsky3D detail flow"),
+            "detail-surface" => (5, "Detail surface", "Kandinsky3D detail decoder"),
+            "reduction" => (6, "Simplification", "Kandinsky3D reduction and orientation"),
+            "texture-layout" => (7, "UV layout", ""),
+            "texture-views" => (8, "Six views", ""),
+            "texture-encode" => (9, "View encoding", "Kandinsky3D texture encode"),
+            "texture-flow" => (10, "Texture flow", "Kandinsky3D texture diffusion"),
+            "texture-decode" => (11, "Map decoding", "Kandinsky3D texture decode"),
+            "texture-bake" => (12, "Bake maps", ""),
+            _ => (13, key, key),
+        };
+        let restored = prior.is_some();
+        let device = measurements
+            .iter()
+            .find(|row| !restored && row.stage == device_key);
+        Self {
+            title,
+            seconds,
+            device,
+            order,
+            restored,
         }
     }
 }
@@ -103,7 +139,7 @@ fn sample_summary(ui: &mut Ui, devices: &[GpuStageMemory]) {
 )]
 fn chart(ui: &mut Ui, rows: &[Stage<'_>]) {
     let longest = rows.iter().map(|r| r.seconds).fold(0.0_f64, f64::max);
-    let device = rows.iter().any(|r| r.device.is_some());
+    let device = rows.iter().any(|r| r.device.is_some() || r.restored);
     let width = ui.available_width();
     let compact = width < 595.;
     let row_height = if compact { 25. } else { 29. };
@@ -176,6 +212,8 @@ fn chart(ui: &mut Ui, rows: &[Stage<'_>]) {
             let peak = gpu.peak_reserved_bytes.div_ceil(1 << 20);
             let value = format!("{} MiB", count(peak));
             metric(ui, r, width - 8., &value, MUTED);
+        } else if row.restored {
+            metric(ui, r, width - 8., "Restored", MINT);
         } else if device {
             metric(ui, r, width - 8., "—", MUTED);
         }
@@ -192,6 +230,20 @@ fn payload(bytes: u64) -> String {
 }
 
 fn parameter_usage(devices: &[GpuStageMemory]) -> Option<String> {
+    if let Some(t) = devices.iter().find_map(|gpu| gpu.texture_transfer) {
+        let state = if t.released {
+            "   ·   Cache released under memory pressure"
+        } else {
+            ""
+        };
+        return Some(format!(
+            "Texture blocks   ·   {} reread   ·   {} uploaded   ·   {} reused   ·   {} peak RAM cache{state}",
+            payload(t.file_read_bytes),
+            payload(t.uploaded_bytes),
+            t.block_hits,
+            payload(t.peak_host_bytes)
+        ));
+    }
     let mut stages = 0;
     let mut hits = 0;
     let mut file = 0u64;
@@ -212,6 +264,9 @@ fn parameter_usage(devices: &[GpuStageMemory]) -> Option<String> {
 
 fn stage_details(row: &Stage<'_>) -> String {
     let mut details = format!("{}   ·   {:.5} s", row.title, row.seconds);
+    if row.restored {
+        details.push_str("\nReused a verified checkpoint. Duration covers validation.");
+    }
     if let Some(gpu) = row.device {
         use std::fmt::Write;
         let _ = write!(
@@ -227,6 +282,16 @@ fn stage_details(row: &Stage<'_>) -> String {
                 AttentionLayout::Batched => "Packed keys and values with batched queries",
             };
             let _ = write!(details, "\n{label}");
+        }
+        if let Some(t) = gpu.texture_transfer {
+            let _ = write!(
+                details,
+                "\n{} deferred weights reread after verification\n{} uploaded during sampling\n{} host cache hits ({} peak)",
+                payload(t.file_read_bytes),
+                payload(t.uploaded_bytes),
+                t.block_hits,
+                payload(t.peak_host_bytes)
+            );
         }
         if let Some(t) = gpu.flow_transfer {
             let source = if t.file_read_bytes == 0 {
@@ -318,14 +383,40 @@ fn report(ui: &mut Ui, job: &JobSnapshot, out: &mut Vec<Command>) {
     });
     let devices = job.measured_gpu_stages();
     if let Some(result) = &job.result {
+        let kandinsky = job.backend == Some(Backend::NativeKandinsky);
         let mut rows: Vec<_> = result
             .stage_seconds
             .iter()
             .filter(|(_, s)| s.is_finite() && **s >= 0.)
-            .map(|(key, seconds)| Stage::new(key, *seconds, devices))
+            .map(|(key, seconds)| {
+                if kandinsky {
+                    Stage::kandinsky(key, *seconds, devices)
+                } else {
+                    Stage::new(key, *seconds, devices)
+                }
+            })
             .collect();
         rows.sort_by_key(|row| row.order);
-        if result.reused_surface == Some(true) {
+        if kandinsky {
+            let restored = rows.iter().filter(|s| s.restored).count();
+            if let Some(origin) = &job.geometry_source {
+                ui.label(muted(format!(
+                    "Kandinsky3D   ·   Textures for shape #{}",
+                    origin.short_id()
+                )))
+                .on_hover_text(&origin.sha256);
+            }
+            if restored == 0 && job.geometry_source.is_none() {
+                ui.label(muted("Kandinsky3D   ·   Native CUDA"));
+            } else if restored > 0 {
+                let note = if restored == 1 {
+                    "1 stage restored. Its time covers checkpoint validation.".to_owned()
+                } else {
+                    format!("{restored} stages restored. Their times cover checkpoint validation.")
+                };
+                ui.label(muted(note));
+            }
+        } else if result.reused_surface == Some(true) {
             ui.label(muted("Rebake from the reduced surface"));
         } else if result.reused_index == Some(true) {
             ui.label(muted("Rebake from indexed geometry and materials"));
@@ -410,6 +501,35 @@ pub(super) fn draw(ui: &mut Ui, rect: Rect, frame: &Frame, out: &mut Vec<Command
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn kandinsky_matches_execution_order_including_reused_stages() {
+        let names = [
+            "image",
+            "coarse-flow",
+            "coarse-surface",
+            "anchors",
+            "detail-flow",
+            "detail-surface",
+            "reduction",
+            "texture-layout",
+            "texture-views",
+            "texture-encode",
+            "texture-flow",
+            "texture-decode",
+            "texture-bake",
+        ];
+        for (order, key) in names.iter().enumerate() {
+            let current = Stage::kandinsky(key, 0.5, &[]);
+            assert_eq!(usize::from(current.order), order);
+            assert!(!current.restored);
+            let label = format!("restored {key}");
+            let restored = Stage::kandinsky(&label, 0.1, &[]);
+            assert_eq!(current.title, restored.title);
+            assert_eq!(current.order, restored.order);
+            assert!(restored.restored && restored.device.is_none());
+        }
+    }
+
     #[test]
     fn stages_follow_execution_order_and_preserve_unknown_names() {
         let row = |name| Stage::new(name, 1.0, &[]);

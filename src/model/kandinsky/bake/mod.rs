@@ -1,0 +1,38 @@
+//! PBR atlas construction and inverse projection for six-view `Kandinsky3D`.
+mod chart_report;
+pub use chart_report::ChartReport;
+mod layout;
+mod layout_report;
+pub use layout::Layout;
+pub use layout_report::LayoutReport;
+const SIZE: usize = 2048;
+const VIEW: usize = 512;
+type Color = [f32; 5];
+type Pixel = [u8; 5];
+mod bake_comparison;
+mod bake_report;
+mod bake_request;
+mod bundle;
+mod camera_report;
+mod confidence;
+mod diffuse;
+mod edges;
+mod fill_report;
+mod front;
+mod geometry;
+mod inpaint;
+mod layers;
+mod merge;
+mod passes;
+mod patches;
+mod projection;
+mod raster;
+mod seam;
+#[cfg(test)]
+mod tests;
+mod transport;
+pub use bake_comparison::BakeComparison;
+pub use bake_report::BakeReport;
+pub use bake_request::BakeRequest;
+pub use camera_report::CameraReport;
+pub use fill_report::FillReport;

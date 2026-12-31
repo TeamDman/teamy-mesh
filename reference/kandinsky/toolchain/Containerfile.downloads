@@ -1,0 +1,7 @@
+# SPDX-License-Identifier: MPL-2.0
+# Fetch public bytes only. No unpacking or running package contents here.
+FROM localhost/teamy-mesh-kandinsky-runtime:1
+COPY toolchain.json /opt/packages.json
+COPY download.py /opt/download.py
+USER 10001:10001
+RUN python -I /opt/download.py

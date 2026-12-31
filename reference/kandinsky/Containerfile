@@ -1,0 +1,21 @@
+# SPDX-License-Identifier: MPL-2.0
+# Build offline. No model assets, local machine credentials or untrusted source in this context.
+FROM localhost/teamy-mesh-kandinsky-wheels:2 AS wheels
+FROM docker.io/pytorch/pytorch@sha256:eee11b3b3872a8c838e35ef48f08b2d5def2080902c7f666831310ca1a0ef2be AS base
+ENV HOME=/tmp PYTHONNOUSERSITE=1 PYTHONDONTWRITEBYTECODE=1 NVIDIA_VISIBLE_DEVICES=void \
+    HF_HOME=/tmp/hf HF_HUB_OFFLINE=1 HF_HUB_DISABLE_TELEMETRY=1 HF_HUB_DISABLE_IMPLICIT_TOKEN=1 \
+    TRANSFORMERS_OFFLINE=1 OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 MKL_NUM_THREADS=1 \
+    TOKENIZERS_PARALLELISM=false TRITON_CACHE_DIR=/tmp/triton XDG_CACHE_HOME=/tmp/cache
+USER 10001:10001
+
+FROM base AS install
+COPY requirements.lock /opt/requirements.lock
+RUN --mount=type=bind,from=wheels,source=/tmp/wheels,target=/wheels,ro \
+    python -I -m pip --isolated --disable-pip-version-check install \
+    --only-binary=:all: --no-deps --require-hashes --no-cache-dir --no-compile \
+    --target /tmp/lib --no-index --find-links=/wheels -r /opt/requirements.lock
+
+FROM base AS runtime
+COPY --from=install /tmp/lib /opt/lib
+ENV PYTHONPATH=/opt/lib
+RUN python -m pip check

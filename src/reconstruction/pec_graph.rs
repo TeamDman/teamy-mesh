@@ -6,15 +6,16 @@ use eyre::ensure;
 use teamy_cancellation::CancellationScope;
 
 pub(super) struct PecGraph {
-    pairs: Vec<[usize; 2]>,
+    pub(super) pairs: Vec<[usize; 2]>,
     work: usize,
+    limit: usize,
 }
 
 impl PecGraph {
     pub(super) fn new(surface: &Surface, cancel: &CancellationScope) -> Result<Self> {
         ensure!(
-            !surface.faces.is_empty() && surface.faces.len() <= 400_000,
-            "PEC needs 1 to 400,000 triangles"
+            !surface.faces.is_empty() && surface.faces.len() <= 1_500_000,
+            "Expected 1 to 1,500,000 triangles for an atlas"
         );
         let mut edges = Vec::with_capacity(surface.faces.len() * 3);
         for (id, &[a, b, c]) in surface.faces.iter().enumerate() {
@@ -36,7 +37,11 @@ impl PecGraph {
         }
         pairs.sort_unstable();
         pairs.dedup();
-        Ok(Self { pairs, work: 0 })
+        Ok(Self {
+            pairs,
+            work: 0,
+            limit: 96_000_000 * surface.faces.len().div_ceil(400_000),
+        })
     }
 
     pub(super) fn contract(&mut self, owners: &[usize], cancel: &CancellationScope) -> Result<()> {
@@ -64,7 +69,7 @@ impl PecGraph {
         cancel.bail_if_cancelled()?;
         self.work += self.pairs.len() + cones.len();
         ensure!(
-            self.work <= 96_000_000,
+            self.work <= self.limit,
             "PEC work limit reached. Reduce the triangle count or use the standard atlas"
         );
         let mut best = vec![(u32::MAX, usize::MAX); cones.len()];

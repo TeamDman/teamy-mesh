@@ -1,5 +1,7 @@
 use crate::sdk::Client;
-use crate::sdk::Variant;
+use crate::sdk::ModelProfile;
+use crate::sdk::Settings;
+use crate::sdk::TextureCache;
 use eyre::Result;
 use facet::Facet;
 use std::path::PathBuf;
@@ -13,6 +15,8 @@ use teamy_cancellation::CancellationScope;
 pub enum ConfigChange {
     Weights(PathBuf),
     Dino(PathBuf),
+    KandinskyRoot(PathBuf),
+    TextureCache(TextureCache),
     Machine(String),
     Reset,
     Validate,
@@ -21,7 +25,7 @@ impl ConfigChange {
     pub(super) fn apply(
         self,
         client: &Client,
-        variant: Variant,
+        settings: Settings,
         cancel: &CancellationScope,
     ) -> Result<String> {
         let mut config = if matches!(self, Self::Reset) {
@@ -32,13 +36,20 @@ impl ConfigChange {
         match self {
             Self::Weights(path) => config.weights = absolute(path)?,
             Self::Dino(path) => config.dino = absolute(path)?,
+            Self::KandinskyRoot(path) => config.kandinsky_root = Some(absolute(path)?),
+            Self::TextureCache(policy) => config.texture_cache = policy,
             Self::Machine(name) => config.machine = (!name.is_empty()).then_some(name),
             Self::Validate => {
-                config.validate(variant)?;
-                return Ok(format!(
-                    "{} file sizes match the pinned workflow",
-                    variant.name()
-                ));
+                config.validate_generation(settings)?;
+                return Ok(match settings.profile {
+                    ModelProfile::Kandinsky3d if settings.kandinsky.textured() =>
+                        "Encoder, geometry and texture file sizes match the pinned revisions".into(),
+                    ModelProfile::Kandinsky3d =>
+                        "Encoder and geometry file sizes match. Texture files are optional for geometry only.".into(),
+                    ModelProfile::Trellis2 => format!(
+                        "{} file sizes match the pinned workflow", settings.variant.name()
+                    ),
+                });
             }
             Self::Reset => return Ok("Using discovered paths".into()),
         }

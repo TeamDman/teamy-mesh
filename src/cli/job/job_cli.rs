@@ -21,6 +21,7 @@ impl JobArgs {
             JobCommand::Result(args) => args.invoke(cancel),
             JobCommand::Export(args) => args.invoke(cancel),
             JobCommand::Retry(args) => args.invoke(cancel),
+            JobCommand::Texture(args) => args.invoke(cancel),
         }
     }
 }

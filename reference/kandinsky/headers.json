@@ -1,0 +1,56 @@
+{
+  "geometry/vae/diffusion_pytorch_model.safetensors": {
+    "header_bytes": 47240,
+    "header_sha256": "2ec7734c8ae3821d2766e9bd68a5ce0d05da3c65e753e4ada71cc29e048e95eb",
+    "dtype": "F16",
+    "count": 428
+  },
+  "geometry/transformer/diffusion_pytorch_model.safetensors": {
+    "header_bytes": 70496,
+    "header_sha256": "160b221e4379565e370fbce0216e4dc9b13d925150e5670a1fcaa5560eecc8f8",
+    "dtype": "F16",
+    "count": 664
+  },
+  "texture/transformer/diffusion_pytorch_model-00003-of-00003.safetensors": {
+    "header_bytes": 10208,
+    "header_sha256": "f9dad2867786c1a144ec2f4ae61d53431ec5fe4cd0fe62fcbd6e0c95df94db22",
+    "dtype": "F32",
+    "count": 90
+  },
+  "texture/transformer/diffusion_pytorch_model-00002-of-00003.safetensors": {
+    "header_bytes": 17672,
+    "header_sha256": "f8bb80c91801a7b14595e4fa4a454c07c17a9c900f7ccb2b2a8a8e014057b091",
+    "dtype": "F32",
+    "count": 154
+  },
+  "encoder/model.safetensors": {
+    "header_bytes": 62232,
+    "header_sha256": "53c1fa2a975bb297f3660b9e356c33aca601e0a9264477b230546e527d6c4b33",
+    "dtype": "F32",
+    "count": 615
+  },
+  "texture/vae/diffusion_pytorch_model.safetensors": {
+    "header_bytes": 32912,
+    "header_sha256": "c0295398570fe25463f6b5519af9e71e8e2fca55d92063bf819e3e8d49c225cf",
+    "dtype": "F32",
+    "count": 288
+  },
+  "geometry/coarse_transformer/diffusion_pytorch_model.safetensors": {
+    "header_bytes": 70072,
+    "header_sha256": "3ac289c328fc3399646bc651ecd4d66bd41609f565fd590c0b9d982b4c239bfb",
+    "dtype": "F16",
+    "count": 664
+  },
+  "texture/transformer/diffusion_pytorch_model-00001-of-00003.safetensors": {
+    "header_bytes": 18672,
+    "header_sha256": "98522c74cb277df566126c36f4cecc9e344c6839ea160208724476a98c12684c",
+    "dtype": "F32",
+    "count": 164
+  },
+  "geometry/coarse_vae/diffusion_pytorch_model.safetensors": {
+    "header_bytes": 47232,
+    "header_sha256": "bb1dd3d2ffc5bc5773882fc56ff182ffa56611728dbe093f5e31e0055f0bc9ef",
+    "dtype": "F16",
+    "count": 428
+  }
+}

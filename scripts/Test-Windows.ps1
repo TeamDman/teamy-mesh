@@ -31,6 +31,44 @@ function Test-MeshRejection([Parameter(ValueFromRemainingArguments)][string[]]$A
     $null = & $Executable --output-format json @Arguments 2>&1
     if (!$LASTEXITCODE) { throw "Expected failure for $Arguments" }
 }
+function Test-MeshModelPicker([string]$Image) {
+    $initial = (Invoke-Mesh window snapshot --id $id).state.studio
+    $original = $initial.tabs[$initial.active].settings
+    $expected = (Get-FileHash -LiteralPath $Image).Hash
+    if ($original.profile -cne 'trellis-2') { throw 'Existing tabs must default to TRELLIS.2' }
+    $shape = Invoke-Mesh studio settings --window $id --profile kandinsky3d --kandinsky-output geometry --triangles 600000
+    $selected = $shape.studio.tabs[$shape.studio.active].settings
+    if ($selected.profile -cne 'kandinsky3d' -or $selected.kandinsky.output -cne 'geometry' -or
+        $selected.kandinsky.triangles -ne 600000) { throw 'Wrong geometry profile' }
+    $prepared = Invoke-Mesh studio prepare --window $id
+    if ($prepared.studio.tabs[$prepared.studio.active].prepared.source_sha256 -ine $expected) {
+        throw 'Conditioning used a different image'
+    }
+    Save-MeshFrame kandinsky-geometry
+    $texture = Invoke-Mesh studio settings --window $id --kandinsky-output textured
+    if ($texture.studio.tabs[$texture.studio.active].settings.kandinsky.output -cne 'textured') {
+        throw 'Texture selection was lost'
+    }
+    $null = Invoke-Mesh studio navigate --window $id --page setup
+    $null = Invoke-Mesh studio config --window $id --texture-cache stream
+    if ((Invoke-Mesh config show).texture_cache -cne 'stream') { throw 'Texture policy did not persist' }
+    Save-MeshFrame kandinsky-stream
+    $null = Invoke-Mesh window resize --id $id --width 520 --height 560 --scale 1.5
+    $null = Invoke-Mesh studio config --window $id --texture-cache auto
+    if ((Invoke-Mesh config show).texture_cache -cne 'auto') { throw 'Auto selection did not persist' }
+    Save-MeshFrame kandinsky-auto
+    $null = Invoke-Mesh studio navigate --window $id --page viewport
+    Save-MeshFrame kandinsky-compact
+    $null = Invoke-Mesh window resize --id $id --width 1280 --height 800 --scale 1
+    $back = Invoke-Mesh studio settings --window $id --profile trellis-2
+    $restored = $back.studio.tabs[$back.studio.active].settings
+    if ($restored.profile -cne 'trellis-2' -or $restored.seed -ne $original.seed -or
+        $restored.triangles -ne $original.triangles -or $restored.exporter -ne $original.exporter -or
+        $restored.variant -ne $original.variant -or $restored.texture -ne $original.texture) {
+        throw 'Switching families changed TRELLIS.2 settings'
+    }
+    if ((Invoke-Mesh worker status).running) { throw 'The model picker unexpectedly started a worker' }
+}
 function Save-MeshFrame([string]$Name) {
     $file = Join-Path $root "$Name.png"
     $win = Invoke-Mesh window capture --id $id --output $file
@@ -190,6 +228,7 @@ try {
     $null = Invoke-Mesh studio folder --window $id --output $root
     $null = Invoke-Mesh studio image --window $id --image $tab.resource.image
     Save-MeshFrame image
+    Test-MeshModelPicker $tab.resource.image
     $null = Invoke-Mesh studio open --window $id --glb $tab.resource.glb
     $out = Join-Path $root 'export.glb'
     $null = Invoke-Mesh studio export --window $id --output $out
@@ -333,6 +372,7 @@ try {
     $null = Invoke-Mesh window resize --id $id --width 1280 --height 800 --scale 1
     $null = Invoke-Mesh studio navigate --window $id --page setup
     Test-MeshRejection studio config --window $id --reset
+    Test-MeshRejection studio config --window $id --texture-cache stream
     $null = Invoke-Mesh studio refresh --window $id
     $null = Invoke-Mesh worker stop
     $script:inspectWorker = $false

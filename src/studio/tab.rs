@@ -5,6 +5,7 @@ use super::Page;
 use super::Resource;
 use crate::asset::Asset;
 use crate::file_io;
+use crate::model::kandinsky::InputReport;
 use crate::preview::Camera;
 use crate::sdk::Client;
 use crate::sdk::Settings;
@@ -30,6 +31,8 @@ pub struct Tab {
     pub pair: Option<[usize; 2]>,
     pub camera: Camera,
     pub settings: Settings,
+    #[facet(default,skip_serializing_if=Option::is_none)]
+    pub prepared: Option<InputReport>,
     #[facet(default)]
     pub controls: ControlMode,
     pub page: Page,
@@ -48,6 +51,7 @@ impl Tab {
             cutout: None,
             camera: Camera::default(),
             settings: Settings::default(),
+            prepared: None,
             controls: ControlMode::Basic,
             page: Page::Viewport,
             back: Vec::new(),

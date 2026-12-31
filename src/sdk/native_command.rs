@@ -12,6 +12,15 @@ use std::path::Path;
 use std::path::PathBuf;
 use std::process::Command;
 
+/// Child-local only. TRELLIS workers delegate GPU work to a second process.
+/// Kandinsky has an explicit guarded device session in the worker itself.
+pub(crate) const CUDA_ENVIRONMENT: [(&str, &str); 4] = [
+    ("CUDA_VISIBLE_DEVICES", "0"),
+    ("CUDA_DEVICE_ORDER", "PCI_BUS_ID"),
+    ("NVIDIA_TF32_OVERRIDE", "0"),
+    ("PYTORCH_ALLOC_CONF", "per_process_memory_fraction:0.5"),
+];
+
 /// Build the child environment only after an explicit native worker selection. GUI
 /// and SDK callers never load a DLL, invoke Python or modify their own PATH.
 pub(crate) fn native_command(exe: &Path) -> Result<Command> {

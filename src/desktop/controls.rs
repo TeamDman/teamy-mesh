@@ -21,9 +21,14 @@ use super::views::area;
 use crate::sdk::Backend;
 use crate::sdk::Contour;
 use crate::sdk::Exporter;
+use crate::sdk::JobSnapshot;
+use crate::sdk::JobState;
+use crate::sdk::KandinskyOutput;
 use crate::sdk::MaterialSampling;
+use crate::sdk::ModelProfile;
 use crate::sdk::Postprocess;
 use crate::sdk::Preset;
+use crate::sdk::Progress;
 use crate::sdk::Reduction;
 use crate::sdk::Settings;
 use crate::sdk::SurfacePreset;
@@ -32,6 +37,7 @@ use crate::sdk::Variant;
 use crate::studio::Action;
 use crate::studio::ControlMode;
 use crate::studio::Page;
+use crate::studio::Snapshot;
 use crate::studio::Tab;
 use eframe::egui::Align;
 use eframe::egui::ComboBox;
@@ -62,6 +68,54 @@ fn field<T: Copy + PartialEq>(ui: &mut Ui, name: &str, selected: &mut T, values:
                 }
             });
     });
+}
+
+fn preview_height(
+    rect: Rect,
+    available: f32,
+    settings: Settings,
+    images: &Images,
+    tab: &Tab,
+) -> f32 {
+    if available < 350. {
+        if settings.profile == ModelProfile::Kandinsky3d && images.input.is_some() {
+            62.
+        } else if available > 220. {
+            80.
+        } else {
+            74.
+        }
+    } else {
+        // Leave room for the complete generation form before expanding the preview.
+        let mut reserve = 406.;
+        if settings.exporter == Exporter::Rust {
+            reserve += if tab.controls == ControlMode::Advanced {
+                176.
+            } else {
+                74.
+            };
+            if matches!(
+                settings.contour,
+                Contour::Closing | Contour::Solid | Contour::Band
+            ) || settings.postprocess != Postprocess::None
+            {
+                reserve += 22.;
+            }
+        } else if settings.exporter == Exporter::Voyager {
+            reserve += 38.;
+        }
+        (rect.height() * 0.215).min(available - reserve).clamp(
+            if settings.exporter == Exporter::Rust
+                && (420. ..630.).contains(&available)
+                && tab.controls == ControlMode::Advanced
+            {
+                71.
+            } else {
+                85.
+            },
+            172.,
+        )
+    }
 }
 
 fn source(
@@ -97,39 +151,7 @@ fn source(
             }
         });
     });
-    let h = if available < 350. {
-        if available > 220. { 80. } else { 74. }
-    } else {
-        // Leave room for the complete generation form before expanding the preview.
-        let mut reserve = 374.;
-        if settings.exporter == Exporter::Rust {
-            reserve += if tab.controls == ControlMode::Advanced {
-                176.
-            } else {
-                74.
-            };
-            if matches!(
-                settings.contour,
-                Contour::Closing | Contour::Solid | Contour::Band
-            ) || settings.postprocess != Postprocess::None
-            {
-                reserve += 22.;
-            }
-        } else if settings.exporter == Exporter::Voyager {
-            reserve += 38.;
-        }
-        (rect.height() * 0.215).min(available - reserve).clamp(
-            if settings.exporter == Exporter::Rust
-                && (420. ..630.).contains(&available)
-                && tab.controls == ControlMode::Advanced
-            {
-                71.
-            } else {
-                85.
-            },
-            172.,
-        )
-    };
+    let h = preview_height(rect, available, settings, images, tab);
     let (card, response) =
         ui.allocate_exact_size(Vec2::new(ui.available_width(), h), egui::Sense::click());
     let p = ui.painter();
@@ -163,7 +185,9 @@ fn source(
     if response.clicked() {
         out.push(Command::Pick(Picker::Image));
     }
-    if let Some(path) = &tab.resource.image {
+    if let Some(path) = &tab.resource.image
+        && !(available < 340. && settings.profile == ModelProfile::Kandinsky3d)
+    {
         let name = if tab.resource.job.is_some() {
             "Retained input".into()
         } else {
@@ -389,20 +413,7 @@ fn generation(
     }
     exporter_field(ui, settings, backend);
     native_fields(ui, settings, mode);
-    ui.horizontal(|ui| {
-        ui.add_sized(
-            [75., 26.],
-            egui::Label::new(muted("Seed")).halign(Align::Min),
-        );
-        ui.add(
-            DragValue::new(&mut settings.seed)
-                .range(0..=i32::MAX)
-                .speed(1.),
-        );
-        if ui.small_button("Next").clicked() {
-            settings.advance_seed();
-        }
-    });
+    seed_field(ui, settings);
     ui.horizontal(|ui| {
         ui.add_sized(
             [75., 26.],
@@ -451,6 +462,101 @@ fn generation(
         );
     }
 }
+fn seed_field(ui: &mut Ui, settings: &mut Settings) {
+    ui.horizontal(|ui| {
+        ui.add_sized(
+            [75., 26.],
+            egui::Label::new(muted("Seed")).halign(Align::Min),
+        );
+        ui.add(
+            DragValue::new(&mut settings.seed)
+                .range(0..=i32::MAX)
+                .speed(1.),
+        );
+        if ui.small_button("Next").clicked() {
+            settings.advance_seed();
+        }
+    });
+}
+
+fn kandinsky(
+    ui: &mut Ui,
+    settings: &mut Settings,
+    tab: &Tab,
+    available: f32,
+    out: &mut Vec<Command>,
+) {
+    let compact = available < 445.;
+    ui.add_space(4.);
+    caption(ui, "GEOMETRY");
+    seed_field(ui, settings);
+    ui.horizontal(|ui| {
+        ui.add_sized(
+            [75., 26.],
+            egui::Label::new(muted("Triangles")).halign(Align::Min),
+        );
+        ui.add(
+            DragValue::new(&mut settings.kandinsky.triangles)
+                .range(1_000..=1_500_000)
+                .speed(1000.),
+        );
+    });
+    if !compact {
+        ui.label(muted("512³ coarse · 2,048³ surface"));
+    }
+    field(
+        ui,
+        "Finish",
+        &mut settings.kandinsky.output,
+        &[
+            (KandinskyOutput::Geometry, "Geometry only"),
+            (KandinskyOutput::Textured, "Textured"),
+        ],
+    );
+    if settings.kandinsky.textured() {
+        ui.label(muted("Six views · 2,048 px PBR maps"))
+            .on_hover_text("Generate albedo and metallic-roughness maps in 20 additional steps.");
+    }
+    ui.separator();
+    ui.horizontal_wrapped(|ui| {
+        caption(ui, "INPUT");
+        if ui
+            .add_enabled(
+                tab.resource.image.is_some(),
+                egui::Button::new(if tab.prepared.is_some() {
+                    "Prepare again"
+                } else {
+                    "Prepare input"
+                }),
+            )
+            .on_hover_text("Preview framing and the foreground mask on CPU")
+            .clicked()
+        {
+            out.push(Command::Edit(Action::Prepare));
+        }
+    });
+    if let Some(report) = &tab.prepared {
+        ui.colored_label(
+            MINT,
+            if report.recentered {
+                "Centered on white"
+            } else {
+                "Original framing"
+            },
+        );
+        ui.label(muted(format!(
+            "{} coarse · {} detail tokens",
+            super::theme::count(report.coarse.tokens),
+            super::theme::count(report.detail.tokens)
+        )));
+    } else {
+        ui.label(muted("Preview the 1,024 px canvas before generating."));
+    }
+    if !compact && button(ui, "Model setup", false).clicked() {
+        out.push(Command::Edit(Action::Navigate(Page::Setup)));
+    }
+}
+
 fn output(ui: &mut Ui, tab: &Tab, out: &mut Vec<Command>) {
     ui.separator();
     ui.horizontal(|ui| {
@@ -481,7 +587,11 @@ fn output_height(pinned: bool, tab: &Tab) -> f32 {
 }
 
 fn control_spacing(exporter: Exporter, mode: ControlMode, available: f32) -> f32 {
-    if exporter != Exporter::Rust || available >= 650. {
+    if (exporter != Exporter::Rust && available < 480.)
+        || (exporter == Exporter::Rust && mode == ControlMode::Basic && available < 545.)
+    {
+        3.
+    } else if exporter != Exporter::Rust || available >= 650. {
         6.
     } else if available >= 555. && mode == ControlMode::Advanced {
         2.
@@ -501,7 +611,6 @@ pub(super) fn draw(
     let mut sidebar = area(ui, "controls", rect.shrink2(Vec2::new(15., 12.)), false);
     let state = &frame.window.state;
     let tab = state.studio.current();
-    let ready = state.generation_ready();
     let job = tab
         .resource
         .job
@@ -527,16 +636,31 @@ pub(super) fn draw(
         .id_salt(("control-scroll", &tab.id))
         .show(&mut sidebar, |ui| {
             ui.spacing_mut().item_spacing.y =
-                control_spacing(baseline.exporter, tab.controls, available);
+                if baseline.profile == ModelProfile::Kandinsky3d && available < 445. {
+                    3.
+                } else {
+                    control_spacing(baseline.exporter, tab.controls, available)
+                };
 
             source(ui, rect, available, baseline, images, tab, out);
-            generation(
+            field(
                 ui,
-                &mut settings,
-                state.worker.running.then_some(state.worker.backend),
-                tab.controls,
-                out,
+                "Model",
+                &mut settings.profile,
+                &ModelProfile::ALL.map(|m| (m, m.title())),
             );
+            if settings.profile == ModelProfile::Kandinsky3d {
+                kandinsky(ui, &mut settings, tab, available, out);
+            } else {
+                generation(
+                    ui,
+                    &mut settings,
+                    (state.worker.running && ModelProfile::Trellis2.supports(state.worker.backend))
+                        .then_some(state.worker.backend),
+                    tab.controls,
+                    out,
+                );
+            }
             if !pin_output {
                 output(ui, tab, out);
             }
@@ -548,27 +672,75 @@ pub(super) fn draw(
     if settings != baseline {
         out.push(Command::Edit(Action::Settings(settings)));
     }
+    action_row(&mut sidebar, state, job, settings == baseline, out);
+}
+
+/// Keep a quantity and its unit together. The viewport shows both rates,
+/// and the complete line remains available on hover in a narrow sidebar.
+fn progress_line(ui: &mut Ui, work: &Progress) {
+    let full = work.label();
+    let fits = |value: &str| {
+        ui.painter()
+            .layout_no_wrap(value.to_owned(), egui::FontId::proportional(13.), TEXT)
+            .size()
+            .x
+            <= ui.available_width()
+    };
+    let visible = if fits(&full) {
+        full.clone()
+    } else {
+        let mut counts = Progress {
+            items_done: work.items_done,
+            items_total: work.items_total,
+            bytes_done: work.bytes_done,
+            bytes_total: work.bytes_total,
+            ..Progress::default()
+        };
+        let both = counts.label();
+        if fits(&both) {
+            both
+        } else {
+            counts.bytes_done = 0;
+            counts.bytes_total = None;
+            counts.label()
+        }
+    };
+    ui.add(egui::Label::new(RichText::new(visible).size(13.).color(TEXT)).truncate())
+        .on_hover_text(full);
+}
+
+fn action_row(
+    sidebar: &mut Ui,
+    state: &Snapshot,
+    job: Option<&JobSnapshot>,
+    unchanged: bool,
+    out: &mut Vec<Command>,
+) {
+    let tab = state.studio.current();
+    let ready = state.generation_ready();
     sidebar.add_space(3.);
     let width = sidebar.available_width();
     if let Some(job) = job {
         short(
-            &mut sidebar,
+            sidebar,
             &format!("{}   ·   {}", job.stage, elapsed(job.elapsed_ms)),
         );
-        short(
-            &mut sidebar,
-            &job.stage_progress.as_ref().unwrap_or(&job.progress).label(),
+        progress_line(
+            sidebar,
+            job.stage_progress.as_ref().unwrap_or(&job.progress),
         );
-        if primary(&mut sidebar, "Cancel job", width, true).clicked() {
+        let stopping = job.state == JobState::Cancelling;
+        let label = if stopping { "Cancelling" } else { "Cancel job" };
+        if primary(sidebar, label, width, !stopping).clicked() {
             out.push(Command::Edit(Action::Cancel(job.id.clone())));
         }
     } else if !ready {
         if primary(
-            &mut sidebar,
+            sidebar,
             if state.worker.running {
                 "Worker settings"
             } else {
-                "Set up generation"
+                "Choose worker"
             },
             width,
             true,
@@ -578,7 +750,7 @@ pub(super) fn draw(
             out.push(Command::Edit(Action::Navigate(Page::Setup)));
         }
     } else if primary(
-        &mut sidebar,
+        sidebar,
         match state.worker.backend {
             Backend::NativeCpu => "Generate on CPU",
             Backend::NativeCuda => "Generate with CUDA",
@@ -586,10 +758,14 @@ pub(super) fn draw(
             Backend::NativeCudaBf16 => "Generate · CUDA BF16",
             Backend::NativeCudaBf16Vae => "Generate · BF16 VAE",
             Backend::NativeCudaSession => "Generate · Session",
+            Backend::NativeKandinsky if tab.settings.kandinsky.textured() => {
+                "Generate textured GLB"
+            }
+            Backend::NativeKandinsky => "Generate geometry",
             _ => "Generate mesh",
         },
         width,
-        tab.resource.image.is_some() && state.settings_issue().is_none(),
+        unchanged && tab.resource.image.is_some() && state.settings_issue().is_none(),
     )
     .clicked()
     {

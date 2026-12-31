@@ -43,12 +43,12 @@ fn vertices(
         let length = dot(asset.normals[i], asset.normals[i]).sqrt();
         ensure!(length.is_finite(), "Nonfinite normal length");
         lengths.push(length);
-        report.non_unit_normals += usize::from((length - 1.).abs() > 0.01);
+        report.non_unit_normals += usize::from(asset.has_material && (length - 1.).abs() > 0.01);
     }
     lengths.sort_unstable_by(f32::total_cmp);
     let n = lengths.len();
     ensure!(
-        lengths[n / 2] + lengths[(n - 1) / 2] > 1.,
+        !asset.has_material || lengths[n / 2] + lengths[(n - 1) / 2] > 1.,
         "No usable normals"
     );
     ensure!(
@@ -117,19 +117,31 @@ fn signed_volume(first: [f32; 3], second: [f32; 3], third: [f32; 3]) -> f64 {
     ((uy * vz - uz * vy) * x + (uz * vx - ux * vz) * y + (ux * vy - uy * vx) * z) / 6.
 }
 
-pub(super) fn inspect(asset: &Asset, cancel: &CancellationScope) -> Result<Inspection> {
-    let (width, height) = asset.base.dimensions();
+fn describe(asset: &Asset) -> Inspection {
     let mut report = Inspection {
         vertices: asset.positions.len(),
         triangles: asset.faces.len(),
         bytes: asset.bytes,
         double_sided: asset.double_sided,
         generator: asset.generator.clone(),
-        texture_size: [width, height],
-        material: "metallic-roughness".into(),
-        embedded_maps: vec!["baseColor".into(), "metallicRoughness".into()],
+        material: "none".into(),
         ..Inspection::default()
     };
+    if asset.has_material {
+        let (width, height) = asset.base.dimensions();
+        report.texture_size = [width, height];
+        report.material = "metallic-roughness".into();
+        report.embedded_maps = vec!["baseColor".into(), "metallicRoughness".into()];
+    }
+    report
+}
+/// The same f32 area test is applied when packing and when inspecting the exported GLB.
+pub(crate) fn collapsed_uv([pa, pb, pc]: [[f32; 2]; 3]) -> bool {
+    ((pb[0] - pa[0]) * (pc[1] - pa[1]) - (pb[1] - pa[1]) * (pc[0] - pa[0])).abs() <= 1e-12
+}
+
+pub(super) fn inspect(asset: &Asset, cancel: &CancellationScope) -> Result<Inspection> {
+    let mut report = describe(asset);
     let weld = vertices(asset, &mut report, cancel)?;
     let [low, high] = report.bounds;
     let span = sub(high, low).into_iter().fold(0_f32, f32::max).min(1.);
@@ -148,17 +160,18 @@ pub(super) fn inspect(asset: &Asset, cancel: &CancellationScope) -> Result<Inspe
             cancel.bail_if_cancelled()?;
         }
         let [first, second, third] = face.map(|v| asset.positions[v]);
-        let [pa, pb, pc] = face.map(|v| asset.uv[v]);
+        let collapsed = collapsed_uv(face.map(|v| asset.uv[v]));
         let [na, nb, nc] = face.map(|v| asset.normals[v]);
         let normal = cross(sub(second, first), sub(third, first));
-        let uv_area = ((pb[0] - pa[0]) * (pc[1] - pa[1]) - (pb[1] - pa[1]) * (pc[0] - pa[0])).abs();
-        report.opposed_normals += usize::from(dot(normal, add(add(na, nb), nc)) < 0.);
-        report.zero_uv_triangles += usize::from(uv_area <= 1e-12);
+        if asset.has_material {
+            report.opposed_normals += usize::from(dot(normal, add(add(na, nb), nc)) < 0.);
+            report.zero_uv_triangles += usize::from(collapsed);
+        }
         if dot(normal, normal).sqrt() <= threshold {
             report.degenerate_triangles += 1;
             continue;
         }
-        if uv_area > 1e-12 {
+        if !collapsed {
             mapped.push(*face);
         }
         let verts = face.map(|v| weld[v]);
@@ -212,7 +225,9 @@ pub(super) fn inspect(asset: &Asset, cancel: &CancellationScope) -> Result<Inspe
     parts.sort_by_key(|p| Reverse(p.triangles));
     parts.truncate(8);
     report.largest_components = parts;
-    report.material_samples = materials(asset, &mapped, cancel)?;
+    if asset.has_material {
+        report.material_samples = materials(asset, &mapped, cancel)?;
+    }
     report.flag();
     Ok(report)
 }

@@ -16,6 +16,7 @@ use crate::model::DecodeTarget;
 use crate::model::DecoderBatch;
 use crate::model::Precision;
 use crate::sdk::Backend;
+use crate::sdk::CUDA_ENVIRONMENT;
 use crate::sdk::Client;
 use crate::sdk::GpuStageMemory;
 use crate::sdk::JobCheckpoint;
@@ -88,10 +89,7 @@ pub(super) fn command(client: &Client, root: &Path, stage: CudaStage) -> Result<
     cmd.env(PARENT, id.to_string())
         .env("TEAMY_MESH_HOME", client.home())
         .env_remove("TEAMY_MESH_WINDOW")
-        .env("CUDA_VISIBLE_DEVICES", "0")
-        .env("CUDA_DEVICE_ORDER", "PCI_BUS_ID")
-        .env("NVIDIA_TF32_OVERRIDE", "0")
-        .env("PYTORCH_ALLOC_CONF", "per_process_memory_fraction:0.5")
+        .envs(CUDA_ENVIRONMENT)
         .stdin(Stdio::null());
     if parent.backend != Backend::NativeCudaSession {
         cmd.stdout(File::create_new(path("json"))?)

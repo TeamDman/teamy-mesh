@@ -272,6 +272,7 @@ pub(super) fn load(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::sdk::TextureCache;
     use std::path::PathBuf;
     use tch::Tensor;
     use teamy_cancellation::CancellationToken;
@@ -286,6 +287,8 @@ mod tests {
             machine: None,
             weights: PathBuf::from("test"),
             dino: PathBuf::from("unused"),
+            kandinsky_root: None,
+            texture_cache: TextureCache::default(),
         }
     }
 

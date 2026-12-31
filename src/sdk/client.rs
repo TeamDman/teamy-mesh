@@ -1,3 +1,4 @@
+use super::Backend;
 use super::Capabilities;
 use super::JobError;
 use super::JobId;
@@ -6,12 +7,14 @@ use super::JobSnapshot;
 use super::JobSpec;
 use super::JobState;
 use super::Request;
+use super::RetryMode;
 use super::Task;
 use super::WorkerStatus;
 use super::acquire;
 use super::owner_alive;
 use super::read_record;
 use super::replace;
+use super::retained_job::RetainedJob;
 use super::store::read_or_default;
 use crate::asset::ExportPart;
 use crate::asset::ExportReceipt;
@@ -128,12 +131,24 @@ impl Client {
             &job.id == id && job.version == 1 && job.provider == "teamy-mesh",
             "Job identity or version mismatch"
         );
+        if let Some(origin) = &job.geometry_source {
+            origin.id.checked()?;
+            ensure!(
+                origin.id != *id
+                    && origin.sha256.len() == 64
+                    && origin.sha256.bytes().all(|b| b.is_ascii_hexdigit())
+                    && job.backend == Some(Backend::NativeKandinsky)
+                    && job.settings.kandinsky.textured(),
+                "Invalid retained geometry source"
+            );
+        }
         if let Some(result) = &job.result {
             ensure!(
                 result.id == job.id
                     && result.version == job.version
                     && result.provider == job.provider
-                    && result.capability == job.capability,
+                    && result.capability == job.capability
+                    && result.geometry_source == job.geometry_source,
                 "Inconsistent job result identity"
             );
         }
@@ -236,22 +251,46 @@ impl Client {
     /// # Errors
     /// Requires an existing terminal job and matching staged input.
     pub fn retry(&self, id: &JobId, cancel: &CancellationScope) -> Result<JobSnapshot> {
-        ensure!(
-            self.status(id)?.state.terminal(),
-            "Wait until the existing job finishes"
-        );
-        let spec = self.spec(id)?;
-        let input = self.job_dir(id)?.join("source");
-        self.submit_revision(
-            Request {
-                capability: spec.task,
-                input,
-                output: spec.output.clone(),
-                settings: spec.settings,
+        self.retry_with_mode(id, RetryMode::Resume, cancel)
+    }
+
+    /// Choose whether to consult saved native work for this new revision.
+    ///
+    /// # Errors
+    /// Requires a terminal job, a matching owner and an unchanged staged source.
+    pub fn retry_with_mode(
+        &self,
+        id: &JobId,
+        mode: RetryMode,
+        cancel: &CancellationScope,
+    ) -> Result<JobSnapshot> {
+        cancel.bail_if_cancelled()?;
+        let job = self.status(id)?;
+        ensure!(job.state.terminal(), "Wait until the existing job finishes");
+        self.submit_retained(
+            id,
+            &RetainedJob {
+                spec: self.spec(id)?,
+                backend: job.backend,
+                mode,
             },
-            Some(&spec),
             cancel,
         )
+    }
+
+    pub(super) fn submit_retained(
+        &self,
+        id: &JobId,
+        prior: &RetainedJob,
+        cancel: &CancellationScope,
+    ) -> Result<JobSnapshot> {
+        let request = Request {
+            capability: prior.spec.task,
+            input: self.job_dir(id)?.join("source"),
+            output: prior.spec.output.clone(),
+            settings: prior.spec.settings,
+        };
+        self.submit_revision(request, Some(prior), None, cancel)
     }
     fn admission(&self, task: Task) -> Result<WorkerStatus> {
         let owner = self.worker_status()?;
@@ -274,29 +313,28 @@ impl Client {
     /// # Errors
     /// Returns a validation, admission, staging, cancellation or persistence error.
     pub fn submit(&self, request: Request, cancel: &CancellationScope) -> Result<JobSnapshot> {
-        self.submit_revision(request, None, cancel)
+        self.submit_revision(request, None, None, cancel)
     }
 
-    fn submit_revision(
+    /// Submit exactly the input bytes observed during preview or selection.
+    ///
+    /// # Errors
+    /// Returns a submission error or a digest mismatch before staging a job.
+    pub fn submit_verified(
         &self,
         request: Request,
-        retained: Option<&JobSpec>,
+        expected_sha256: &str,
         cancel: &CancellationScope,
     ) -> Result<JobSnapshot> {
-        request.settings.validate()?;
-        let recovery_id = retained.and_then(|s| s.recovery_id.clone());
-        let owner = self.admission(request.capability)?;
-        if request.capability == Task::GenerateMesh {
-            request.settings.validate_for(owner.backend)?;
-            if let Some(previous) = recovery_id.as_ref() {
-                ensure!(
-                    self.status(previous)?.backend == Some(owner.backend),
-                    "Retry with the original native backend, or submit a new job"
-                );
-            }
-            game_check()?;
-            self.configuration()?.validate(request.settings.variant)?;
-        }
+        self.submit_revision(request, None, Some(expected_sha256), cancel)
+    }
+
+    fn validated_input(
+        request: &Request,
+        retained: Option<&JobSpec>,
+        expected_sha256: Option<&str>,
+        cancel: &CancellationScope,
+    ) -> Result<(Vec<u8>, String)> {
         let limit = match request.capability {
             Task::GenerateMesh => 256 * 1024 * 1024,
             Task::InspectMesh => 512 * 1024 * 1024,
@@ -315,9 +353,40 @@ impl Client {
         };
         // Check the exact bytes that will be staged. A separate pre-read
         // permits a changed source between validation and the second open.
+        if let Some(expected) = expected_sha256 {
+            ensure!(
+                hash.eq_ignore_ascii_case(expected),
+                "Input SHA-256 mismatch. Check the selected file and prepare it again."
+            );
+        }
         if let Some(original) = retained {
             ensure!(hash == original.input_sha256, "The retained input changed");
         }
+        Ok((bytes, hash))
+    }
+
+    fn submit_revision(
+        &self,
+        request: Request,
+        prior: Option<&RetainedJob>,
+        expected_sha256: Option<&str>,
+        cancel: &CancellationScope,
+    ) -> Result<JobSnapshot> {
+        request.settings.validate()?;
+        let mode = prior.map_or(RetryMode::Fresh, |r| r.mode);
+        let previous = prior.map(|r| &r.spec);
+        let recovery_id = previous.and_then(|s| s.recovery_id.clone());
+        let owner = self.admission(request.capability)?;
+        if request.capability == Task::GenerateMesh {
+            request.settings.validate_for(owner.backend)?;
+            if let Some(prior) = prior {
+                prior.check_backend(owner.backend)?;
+            }
+            game_check()?;
+            self.configuration()?
+                .validate_generation(request.settings)?;
+        }
+        let (bytes, hash) = Self::validated_input(&request, previous, expected_sha256, cancel)?;
         let output = request.output.map(absolute).transpose()?;
         if let Some(root) = &output {
             ensure!(
@@ -338,7 +407,9 @@ impl Client {
                 created_utc_ms: chrono::Utc::now().timestamp_millis(),
                 generation: owner.generation,
                 recovery_id: (owner.backend.native() && request.capability == Task::GenerateMesh)
-                    .then(|| recovery_id.unwrap_or_else(|| id.clone())),
+                    .then(|| mode.chain(recovery_id, &id)),
+                // A selected shape is part of the input, never a sampler checkpoint.
+                geometry_source: previous.and_then(|s| s.geometry_source.clone()),
             };
             file_io::write_new(&dir.join("source"), &bytes, cancel)?;
             replace(&dir.join("request.json"), &spec)?;
@@ -349,6 +420,9 @@ impl Client {
                 "Worker changed before submission. No job admitted"
             );
             let mut queue = self.queue()?;
+            if let Some(prior) = prior {
+                prior.check_queue(self, &queue, cancel)?;
+            }
             let mut job = JobSnapshot::new(id.clone(), &spec, u64::try_from(bytes.len())?);
             job.backend = Some(owner.backend);
             self.save(&job)?;

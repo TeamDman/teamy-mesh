@@ -57,7 +57,8 @@ extern "C" int mesh_accelerator(int operation, std::int64_t* stats, std::uint32_
                 emptyCache();
                 break;
             case 4:
-            case 6: {
+            case 6:
+            case 7: {
 #ifdef MESH_CUDA_SDK
                 namespace allocator = c10::cuda::CUDACachingAllocator;
                 // The environment is a first line of defense. Enforce the
@@ -74,11 +75,15 @@ extern "C" int mesh_accelerator(int operation, std::int64_t* stats, std::uint32_
                 if (!(ceiling > 0.0 && ceiling <= 0.5)) return 7;
                 const auto previous = allocator::getMemoryFraction(gpu);
                 if (!(previous > 0.0 && previous <= 1.0)) return 4;
-                if (operation == 6) {
+                if (operation == 6 || operation == 7) {
                     // A session transition is authorized only on a completely
                     // empty allocator and for a measured per-stage ceiling.
-                    if (ceiling_mib != 1024 && ceiling_mib != 2304 &&
-                        ceiling_mib != 4096 && ceiling_mib != 4352 && ceiling_mib != 5120) return 8;
+                    if (operation == 7) {
+                        // Native Kandinsky, encoder or geometry. Never increase
+                        // an inherited clamp even after the encoder has retired.
+                        if (ceiling_mib != 6144 && ceiling_mib != 12240) return 8;
+                    } else if (ceiling_mib != 1024 && ceiling_mib != 2304 &&
+                               ceiling_mib != 4096 && ceiling_mib != 4352 && ceiling_mib != 5120) return 8;
                     const auto snapshot = getDeviceStats(gpu);
                     constexpr auto all = static_cast<std::size_t>(c10::CachingAllocator::StatType::AGGREGATE);
                     if (snapshot.allocated_bytes[all].current || snapshot.reserved_bytes[all].current) return 9;

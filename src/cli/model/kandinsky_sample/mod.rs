@@ -1,0 +1,2 @@
+mod model_kandinsky_sample_cli;
+pub use model_kandinsky_sample_cli::ModelKandinskySampleArgs;

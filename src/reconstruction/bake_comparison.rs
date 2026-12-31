@@ -59,6 +59,10 @@ pub(super) fn verify_target(
 
 pub(super) fn target_grid(asset: &Asset) -> Result<TexelGrid> {
     ensure!(
+        asset.has_material(),
+        "A bake target requires an embedded atlas"
+    );
+    ensure!(
         (1..=400_000).contains(&asset.faces.len())
             && (1..=1_200_000).contains(&asset.positions.len()),
         "Expected at most 400000 target triangles and 1200000 target vertices"

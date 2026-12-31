@@ -20,4 +20,6 @@ pub enum JobCommand {
     Export(super::export::JobExportArgs),
     /// Create a distinct revision from the original staged source and settings.
     Retry(super::retry::JobRetryArgs),
+    /// Add textures to a finished Kandinsky geometry job in a new revision.
+    Texture(super::texture::JobTextureArgs),
 }

@@ -385,6 +385,7 @@ mod tests {
             created_utc_ms: 1,
             generation: worker.generation.clone(),
             recovery_id: Some(id.clone()),
+            geometry_source: None,
         };
         replace(&path.join("request.json"), &spec)?;
         let _worker = try_acquire(&client.home().join("worker.lock"))?.expect("private worker");

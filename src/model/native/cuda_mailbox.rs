@@ -384,6 +384,7 @@ mod tests {
             created_utc_ms: 0,
             generation: worker.generation.clone(),
             recovery_id: Some(id.clone()),
+            geometry_source: None,
         };
         replace(&dir.join("request.json"), &spec)?;
         replace(&client.home().join("worker.json"), &worker)?;

@@ -23,6 +23,7 @@ use crate::asset::ExportPart;
 use crate::preview::Camera;
 use crate::sdk::Backend;
 use crate::sdk::JobSnapshot;
+use crate::sdk::ModelProfile;
 use crate::studio::Action;
 use crate::studio::CutoutChange;
 use crate::studio::Page;
@@ -208,7 +209,9 @@ fn worker_label(frame: &Frame) -> &'static str {
                 "GPU deferred"
             }
         } else if state.worker.active.is_some() {
-            if state.worker.backend == Backend::NativeCudaSession {
+            if state.worker.backend == Backend::NativeKandinsky {
+                "Kandinsky3D job"
+            } else if state.worker.backend == Backend::NativeCudaSession {
                 "Session job"
             } else if state.worker.backend.bf16_vae() {
                 "BF16 VAE job"
@@ -223,6 +226,16 @@ fn worker_label(frame: &Frame) -> &'static str {
             } else {
                 "Worker busy"
             }
+        } else if state.worker.backend == Backend::NativeKandinsky {
+            if state.generation_ready() {
+                "Kandinsky3D ready"
+            } else {
+                "Kandinsky3D idle"
+            }
+        } else if state.studio.current().settings.profile == ModelProfile::Kandinsky3d
+            && state.worker.backend.generates()
+        {
+            "TRELLIS.2 idle"
         } else if !state.generation_ready() {
             "Inspect only"
         } else if state.worker.backend == Backend::NativeCudaSession {
@@ -267,6 +280,28 @@ fn job_status(job: &JobSnapshot) -> String {
     }
 }
 
+fn setup_status(frame: &Frame) -> String {
+    let state = &frame.window.state;
+    let tab = state.studio.current();
+    if !state.worker.running {
+        "Choose a worker for generation".to_owned()
+    } else if state.worker.stopping {
+        "Waiting for the worker to stop".to_owned()
+    } else if let Some(reason) = &state.worker.reason {
+        reason.clone()
+    } else if state.worker.active.is_some() {
+        "Open Jobs to follow the active task".to_owned()
+    } else if state.worker.backend.generates() && !state.generation_ready() {
+        "Stop this worker to change models".to_owned()
+    } else if state.generation_ready() && tab.resource.image.is_some() {
+        "Return to Studio to generate from this image".to_owned()
+    } else if state.generation_ready() {
+        "Open an image in Studio to generate".to_owned()
+    } else {
+        "Inspection is available".to_owned()
+    }
+}
+
 fn status_bar(ui: &mut Ui, status: Rect, frame: &Frame, narrow: bool) {
     let state = &frame.window.state;
     let tab = state.studio.current();
@@ -293,21 +328,7 @@ fn status_bar(ui: &mut Ui, status: Rect, frame: &Frame, narrow: bool) {
             "Choose a GLB, tab or revision to compare".to_owned()
         }
     } else if page == Page::Setup {
-        if !state.worker.running {
-            "Choose a worker for generation".to_owned()
-        } else if state.worker.stopping {
-            "Waiting for the worker to stop".to_owned()
-        } else if let Some(reason) = &state.worker.reason {
-            reason.clone()
-        } else if state.worker.active.is_some() {
-            "Open Jobs to follow the active task".to_owned()
-        } else if state.generation_ready() && tab.resource.image.is_some() {
-            "Return to Studio to generate from this image".to_owned()
-        } else if state.generation_ready() {
-            "Open an image in Studio to generate".to_owned()
-        } else {
-            "Inspection is available".to_owned()
-        }
+        setup_status(frame)
     } else if page == Page::Jobs {
         "Open a job ID to inspect a revision".to_owned()
     } else if page == Page::Textures {
@@ -318,13 +339,35 @@ fn status_bar(ui: &mut Ui, status: Rect, frame: &Frame, narrow: bool) {
         "Counts account for welded UV seams".to_owned()
     } else if let Some(issue) = state.settings_issue() {
         issue
+    } else if page == Page::Input && tab.settings.profile == ModelProfile::Kandinsky3d {
+        if state.generation_ready() && tab.resource.image.is_some() {
+            if tab.settings.kandinsky.textured() {
+                "Ready to generate a textured GLB"
+            } else {
+                "Ready to generate geometry"
+            }
+        } else if tab.prepared.is_some() {
+            "View the prepared canvas in Viewport"
+        } else {
+            "Choose a PNG to prepare the geometry input"
+        }
+        .to_owned()
     } else if page == Page::Input && narrow {
         "Scroll for generation and output settings".to_owned()
     } else if frame.model.is_none() {
         if frame.input.is_some() {
-            "Image ready for generation".to_owned()
+            if tab.settings.profile == ModelProfile::Kandinsky3d && !state.generation_ready() {
+                if tab.prepared.is_some() {
+                    "Geometry input prepared"
+                } else {
+                    "Image ready for preparation"
+                }
+                .to_owned()
+            } else {
+                "Image ready for generation".to_owned()
+            }
         } else {
-            "Open a PNG or textured GLB".to_owned()
+            "Open a PNG or GLB".to_owned()
         }
     } else if !narrow {
         "Drag to orbit     Right-drag to pan     Scroll to zoom     Double-click to fit".to_owned()

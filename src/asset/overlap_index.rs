@@ -13,8 +13,15 @@ use teamy_cancellation::CancellationScope;
 
 // Prevent pathological overlapping inputs from monopolizing the owner.
 // A limit never turns a partial result into a clean bill of health.
-const PAIRS: u64 = 1_500_000;
-const VISITS: u64 = 24_000_000;
+const BASE_PAIRS: u64 = 1_500_000;
+const BASE_VISITS: u64 = 24_000_000;
+
+// Large sparse meshes need linear work even when no triangles intersect.
+// Keep the original limits for small files and a hard cap for larger ones.
+fn budget(faces: u64) -> (u64, u64) {
+    let scale = faces.div_ceil(150_000).clamp(1, 10);
+    (BASE_PAIRS * scale, BASE_VISITS * scale)
+}
 
 struct OverlapIndex<const D: usize> {
     tree: Vec<OverlapNode<D>>,
@@ -79,7 +86,8 @@ pub(super) fn scan<const D: usize>(
         OverlapNode::append(&mut index.tree, &mut index.order, &index.boxes, 0, cancel)?;
     }
     report(phase, faces.len(), faces.len(), start, observe, cancel)?;
-    index.query(values, faces, observe, cancel, PAIRS)
+    let (limit, _) = budget(u64::try_from(index.order.len())?);
+    index.query(values, faces, observe, cancel, limit)
 }
 
 impl<const D: usize> OverlapIndex<D> {
@@ -99,6 +107,7 @@ impl<const D: usize> OverlapIndex<D> {
             "Checking surface intersections"
         };
         let total = self.order.len();
+        let (_, visit_limit) = budget(u64::try_from(total)?);
         let mut counts = OverlapCounts {
             skipped_degenerate: faces.len() - total,
             ..OverlapCounts::default()
@@ -117,7 +126,7 @@ impl<const D: usize> OverlapIndex<D> {
                         last = Instant::now();
                     }
                 }
-                if visits >= VISITS {
+                if visits >= visit_limit {
                     break 'scan;
                 }
                 visits += 1;
@@ -162,6 +171,13 @@ impl<const D: usize> OverlapIndex<D> {
 mod tests {
     use super::*;
     use teamy_cancellation::CancellationToken;
+    #[test]
+    fn scan_budget_is_bounded_for_large_outputs() {
+        assert_eq!(super::budget(0), (1_500_000, 24_000_000));
+        assert_eq!(super::budget(20_000), super::budget(150_000));
+        assert_eq!(super::budget(600_000), (6_000_000, 96_000_000));
+        assert_eq!(super::budget(u64::MAX), (15_000_000, 240_000_000));
+    }
     #[test]
     fn unique_pairs_ignore_degenerates_and_search_limits_are_explicit() -> Result<()> {
         CancellationToken::new().with_scope(|scope| -> Result<()> {

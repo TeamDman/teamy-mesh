@@ -1,6 +1,7 @@
 use crate::cli::output::CliOutput;
 use crate::cli::settings_args::SettingsArgs;
 use crate::sdk::Client;
+use crate::sdk::ModelProfile;
 use crate::sdk::Request;
 use crate::sdk::Settings;
 use crate::sdk::Task;
@@ -27,10 +28,13 @@ pub struct JobSubmitArgs {
     /// Audit this textured GLB using a native CPU job.
     #[facet(args::named)]
     pub glb: Option<String>,
+    /// Reject a changed file before enqueueing. Use the SHA-256 from input preparation.
+    #[facet(args::named)]
+    pub expect_sha256: Option<String>,
     /// Optional output parent folder. Each job writes a unique child.
     #[facet(args::named)]
     pub output: Option<String>,
-    /// Explicit model ID trellis-2-turbo, trellis-2-stock or native-glb.
+    /// Explicit model ID trellis-2-turbo, trellis-2-stock, kandinsky3d or native-glb.
     #[facet(args::named)]
     pub model: Option<String>,
     /// Model and export settings.
@@ -58,7 +62,27 @@ impl JobSubmitArgs {
         } else {
             Settings::default()
         };
-        let mut settings = self.settings.update(defaults)?;
+        let mut args = self.settings;
+        if task == Task::GenerateMesh
+            && let Some(model) = self.model.as_deref()
+        {
+            let (profile, variant) = match model {
+                "trellis-2-turbo" => (ModelProfile::Trellis2, Some(Variant::Turbo)),
+                "trellis-2-stock" => (ModelProfile::Trellis2, Some(Variant::Stock)),
+                "kandinsky3d" => (ModelProfile::Kandinsky3d, None),
+                _ => {
+                    eyre::bail!("Unknown Mesh model {model}");
+                }
+            };
+            eyre::ensure!(
+                args.profile.is_none_or(|v| v == profile)
+                    && args.variant.is_none_or(|v| Some(v) == variant),
+                "Model and operation disagree"
+            );
+            args.profile = Some(profile);
+            args.variant = variant;
+        }
+        let settings = args.update(defaults)?;
         if task == Task::InspectMesh {
             eyre::ensure!(
                 self.model
@@ -66,22 +90,9 @@ impl JobSubmitArgs {
                     .is_none_or(|name| name == task.model(&settings)),
                 "Inspection uses --model native-glb"
             );
-        } else if let Some(model) = self.model {
-            let variant = match model.as_str() {
-                "trellis-2-turbo" => Variant::Turbo,
-                "trellis-2-stock" => Variant::Stock,
-                _ => {
-                    eyre::bail!("Unknown Mesh model {model}");
-                }
-            };
-            eyre::ensure!(
-                self.settings.variant.is_none_or(|v| v == variant),
-                "Model and operation disagree"
-            );
-            settings.variant = variant;
         }
         eyre::ensure!(
-            task != Task::InspectMesh || self.settings == SettingsArgs::default(),
+            task != Task::InspectMesh || args == SettingsArgs::default(),
             "Generation settings do not apply to inspection"
         );
         let request = Request {
@@ -90,6 +101,11 @@ impl JobSubmitArgs {
             output: self.output.map(Into::into),
             settings,
         };
-        Ok(CliOutput::facet(client.submit(request, cancel)?))
+        let job = if let Some(expected) = self.expect_sha256 {
+            client.submit_verified(request, &expected, cancel)?
+        } else {
+            client.submit(request, cancel)?
+        };
+        Ok(CliOutput::facet(job))
     }
 }

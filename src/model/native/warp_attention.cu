@@ -2,6 +2,15 @@
 // One warp owns sixteen queries from one 128-channel head. Q, K and the
 // output contain pairs of contiguous bfloat16 values. V is transposed and
 // zero padded up to a multiple of 32 keys by the checked Rust caller.
+#include "kandinsky/rows.cuh"
+#include "kandinsky/grid.cuh"
+#include "kandinsky/field.cuh"
+#include "kandinsky/marching.cuh"
+#include "kandinsky/anchors.cuh"
+#include "kandinsky/convolution.cuh"
+#include "kandinsky/reduction.cuh"
+#include "kandinsky/orientation.cuh"
+
 using Word = unsigned int;
 
 __device__ __forceinline__ float exp_two(float x) {

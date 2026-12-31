@@ -188,6 +188,23 @@ pub(super) fn available_memory() -> Result<u64> {
     eyre::bail!("CUDA host memory accounting requires Windows")
 }
 
+/// Respect the smaller of available physical memory and remaining commit.
+/// Keep allowance for the desktop throughout offloaded generation.
+pub(crate) fn kandinsky_headroom(extra: u64) -> Result<()> {
+    use crate::model::kandinsky::CapacityError;
+    use eyre::ensure;
+    let available = available_memory()?;
+    let required = extra.saturating_add(6 << 30);
+    ensure!(
+        available >= required,
+        CapacityError::Host {
+            required_mib: required.div_ceil(1 << 20),
+            available_mib: available >> 20
+        }
+    );
+    Ok(())
+}
+
 #[cfg(windows)]
 fn memory_check(warm: bool) -> Result<()> {
     use eyre::ensure;

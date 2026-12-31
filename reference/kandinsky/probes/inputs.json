@@ -1,0 +1,98 @@
+{
+  "bcc_points": 7471,
+  "bcc_sha256": "6a14581e2bc37b7b54a9ae0a88b822e1edcf7e7e85218a1440be267f8d5536bf",
+  "coarse_flow": {
+    "guided": 38,
+    "sigma_sha256": "acef7cee872f06e6f2a8f88c092e9d5b827ea91f33ed2f9c37636b61aa5b5643",
+    "states_sha256": "2fbaee7b79066bb5b427e460902e92c8c59d2a284579162d9e275a714e0483a1",
+    "steps": 50
+  },
+  "detail_flow": {
+    "guided": 23,
+    "sigma_sha256": "0b8bf82a517ac3d9c2eef697ccddfd8ab5c8a18ea1136efc1ad94e9deb7f015b",
+    "states_sha256": "c72aed58fcd0ff662058d6e6454f0e76f21091733a7587ed28cb68fad4fbd667",
+    "steps": 30
+  },
+  "images": {
+    "caddy": {
+      "canvas_sha256": "a0a91372f6c15fe202a2e33b279cef5a38eab484a093fce554b65e928f9b1790",
+      "coarse": {
+        "luma_sha256": "34c8f36f54296d0d8de754f5d6bccdd8c26acfbc6659eef10a1209d1d6e3d98a",
+        "positions_sha256": "ca14441e5db4e508d66d79f511a7d59e182dcfc13792cf734f3714d45f5216b9",
+        "size": 768,
+        "tokens": 2309
+      },
+      "detail": {
+        "luma_sha256": "05c88fb99f5919ace33d1220424b6ca70dfda77d3f2faccbeee28499bc9ed6d2",
+        "positions_sha256": "fb00ec4214880101766a8c5f6046fe18a8a39201ff7c5cbe2721e48407ec2ef5",
+        "size": 1024,
+        "tokens": 2280
+      },
+      "half_sha256": "3d6c77fe180c1f663a1208b13840b42beb555299f5df081c9cc5fa7819c15b1b"
+    },
+    "edge": {
+      "canvas_sha256": "d65121c9832db1e6ddb7050575d54aa9604ed3626e4db41d4744c690bce60ecc",
+      "coarse": {
+        "luma_sha256": "cfbb040f89ff5d98b63bd4aeaca429d82a258e5e664aa48aeec26e113d5553a7",
+        "positions_sha256": "ca14441e5db4e508d66d79f511a7d59e182dcfc13792cf734f3714d45f5216b9",
+        "size": 768,
+        "tokens": 2309
+      },
+      "detail": {
+        "luma_sha256": "c692e2b84dbc6769581927c1e98b0c5c0447112f95307b49c6dba08e83b1ae25",
+        "positions_sha256": "5fac4ed0ef4eb9d397384a100ae280cd4b07186e61bda6fa56c81b1d23921b23",
+        "size": 1024,
+        "tokens": 3785
+      },
+      "half_sha256": "b145c9b0b4a2bc8146b05f2526971c9822817e5c4262f487e593e94c9ccee503"
+    },
+    "interior": {
+      "canvas_sha256": "ce35f8ec4f97659339d515ecd3cf07a2ce340b1455cff58fc81c4728c68a5fa7",
+      "coarse": {
+        "luma_sha256": "c975b259cda30417f762ad05d42c5062599a6875dad0b7bbb6b8e0efb1488fa1",
+        "positions_sha256": "ca14441e5db4e508d66d79f511a7d59e182dcfc13792cf734f3714d45f5216b9",
+        "size": 768,
+        "tokens": 2309
+      },
+      "detail": {
+        "luma_sha256": "a3f4bdefc3cdb999a0af5de5b5cf79b9f1a4e203ec536d987e4c9e06078d6619",
+        "positions_sha256": "c67d8240747547ed710cf31923ab06ad71c6ba279be96114cf3f12612d65aced",
+        "size": 1024,
+        "tokens": 3952
+      },
+      "half_sha256": "34df8b1e46a3126faffabcf3b5bd6bf328927f9b2ceb4b8bf30dace0682c74ab"
+    },
+    "large": {
+      "canvas_sha256": "2cf0d984a3a851ec214fa778f9e795e677c5bebb593ec94975a8b61ca7b3c057",
+      "coarse": {
+        "luma_sha256": "8fe98fb77fcbaee725d0b3fd11a77833e09f6a957fc50d47f7fc51ad8da02dac",
+        "positions_sha256": "ca14441e5db4e508d66d79f511a7d59e182dcfc13792cf734f3714d45f5216b9",
+        "size": 768,
+        "tokens": 2309
+      },
+      "detail": {
+        "luma_sha256": "474f5b0489c0c09dc03704c9bceef20165b997e46318fcfd341405c7a0267ee5",
+        "positions_sha256": "c6abcf6c01b6e8226d60d4402e38002022c57fed4e55ffa5915109abc0ed0c04",
+        "size": 1024,
+        "tokens": 3845
+      },
+      "half_sha256": "4e2fa3c9f90a2cdf0b8aa0ab55cc1d03d1365f7c06dd30c377402837326f943d"
+    },
+    "shrink": {
+      "canvas_sha256": "728e4879abd534e5ce38c6080dd8e13b86a363244edb6877c3d0d0512bc537f9",
+      "coarse": {
+        "luma_sha256": "45aa4f22524dd7a82e6960885ad63088aebecbbc0b3279dab281fe4561263f39",
+        "positions_sha256": "ca14441e5db4e508d66d79f511a7d59e182dcfc13792cf734f3714d45f5216b9",
+        "size": 768,
+        "tokens": 2309
+      },
+      "detail": {
+        "luma_sha256": "69cfb4612eb109d101a875336a65bbfe33e95a38864a2e13fed51ac44923fd7d",
+        "positions_sha256": "2997adf5e42166d0f8f4ebe8c41ffe6d3b94b30a9689c3517e148b9f06290324",
+        "size": 1024,
+        "tokens": 4101
+      },
+      "half_sha256": "f9a29930605072eb6b74ef609af5938fd3827e558cdea4042f04fc61f2f7aa79"
+    }
+  }
+}

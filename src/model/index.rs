@@ -34,6 +34,15 @@ fn layout(
     role: Role,
     cancel: &CancellationScope,
 ) -> Result<Vec<TensorInfo>> {
+    typed_layout(header, bytes, role.storage(), cancel)
+}
+
+pub(super) fn typed_layout(
+    header: &[u8],
+    bytes: usize,
+    (dtype, unit): (&str, usize),
+    cancel: &CancellationScope,
+) -> Result<Vec<TensorInfo>> {
     ensure!(
         header.first() == Some(&b'{'),
         "Missing safetensors dictionary"
@@ -42,7 +51,6 @@ fn layout(
     let fields = root
         .as_object()
         .ok_or_else(|| eyre!("Missing tensor map"))?;
-    let (dtype, unit) = role.storage();
     let mut tensors = Vec::new();
     for (key, value) in fields {
         cancel.bail_if_cancelled()?;

@@ -149,6 +149,11 @@ impl Warp {
         self
     }
 
+    pub(super) fn geometry_handle(&self) -> Result<NonNull<c_void>> {
+        self.handle
+            .ok_or_else(|| eyre!("Missing geometry kernel handle"))
+    }
+
     fn release(&mut self) -> Result<()> {
         if let Some(handle) = self.handle.take() {
             // SAFETY: take transfers unique ownership. Every use of this

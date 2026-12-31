@@ -16,6 +16,14 @@ impl Rope {
         Self::build(grid, Device::Cpu, Device::Cpu)
     }
     pub(super) fn build(grid: u32, device: Device, frequency_device: Device) -> Result<Self> {
+        Self::phases(grid, device, Some(frequency_device))
+    }
+    /// `Kandinsky3D` overrides the upstream DINO rotation. The checkpoint
+    /// uses FP32 CPU periods and direct division on the target device.
+    pub(super) fn kandinsky(grid: u32, device: Device) -> Result<Self> {
+        Self::phases(grid, device, None)
+    }
+    fn phases(grid: u32, device: Device, inverse_on: Option<Device>) -> Result<Self> {
         let options = (Kind::Float, device);
         let edge = f64::from(grid);
         let positions = Tensor::f_arange_start_step(0.5, edge, 1.0, options)?
@@ -26,16 +34,20 @@ impl Rope {
         let row = positions.f_unsqueeze(1)?.f_repeat([1, size])?;
         let col = positions.f_unsqueeze(0)?.f_repeat([size, 1])?;
         let centres = Tensor::f_stack(&[row, col], -1)?.f_reshape([size * size, 2, 1])?;
-        let powers =
-            Tensor::f_arange_start_step(0.0, 1.0, 1.0 / 16.0, (Kind::Float, frequency_device))?;
-        let frequency = Tensor::f_pow_scalar(100.0, &powers)?
-            .f_reciprocal()?
-            .f_to_device(device)?;
-        let angle = centres
-            .f_mul_scalar(TAU)?
-            .f_mul(&frequency)?
-            .f_flatten(1, 2)?
-            .f_repeat([1, 2])?;
+        let powers = Tensor::f_arange_start_step(
+            0.0,
+            1.0,
+            1.0 / 16.0,
+            (Kind::Float, inverse_on.unwrap_or(Device::Cpu)),
+        )?;
+        let periods = Tensor::f_pow_scalar(100.0, &powers)?;
+        let scaled = centres.f_mul_scalar(TAU)?;
+        let phase = if inverse_on.is_some() {
+            scaled.f_mul(&periods.f_reciprocal()?.f_to_device(device)?)?
+        } else {
+            scaled.f_div(&periods.f_to_device(device)?)?
+        };
+        let angle = phase.f_flatten(1, 2)?.f_repeat([1, 2])?;
         Ok(Self {
             patches: size * size,
             cos: angle.f_cos()?,

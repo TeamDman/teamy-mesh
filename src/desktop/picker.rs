@@ -16,6 +16,7 @@ pub(super) enum Picker {
     Compare,
     Folder,
     Weights,
+    KandinskyRoot,
     Dino,
     Save(ExportPart),
 }
@@ -69,6 +70,12 @@ impl Picker {
                         ..Compare::default()
                     })
                 }),
+            Self::KandinskyRoot => dialog
+                .set_title(
+                    "Choose the Kandinsky3D cache with encoder, geometry and texture folders",
+                )
+                .pick_folder()
+                .map(|p| Action::Configure(ConfigChange::KandinskyRoot(p))),
             Self::Weights => dialog
                 .set_title("Choose the TRELLIS.2 weight folder")
                 .pick_folder()

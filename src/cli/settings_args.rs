@@ -1,6 +1,8 @@
 use crate::sdk::Contour;
 use crate::sdk::Exporter;
+use crate::sdk::KandinskyOutput;
 use crate::sdk::MaterialSampling;
+use crate::sdk::ModelProfile;
 use crate::sdk::Postprocess;
 use crate::sdk::Preset;
 use crate::sdk::Reduction;
@@ -12,10 +14,16 @@ use arbitrary::Arbitrary;
 use facet::Facet;
 use figue as args;
 
-/// TRELLIS generation settings.
+/// Model profile and generation settings.
 #[derive(Facet, Arbitrary, Debug, PartialEq, Default)]
 #[facet(rename_all = "kebab-case")]
 pub struct SettingsArgs {
+    /// Model family. Defaults to trellis-2. `Kandinsky3D` uses native-kandinsky.
+    #[facet(args::named)]
+    pub profile: Option<ModelProfile>,
+    /// `Kandinsky3D` only. geometry (default) or textured (six-view PBR).
+    #[facet(args::named)]
+    pub kandinsky_output: Option<KandinskyOutput>,
     /// Apply iterate, detail or preview before explicit overrides. Keeps the current seed and variant.
     #[facet(args::named)]
     pub preset: Option<Preset>,
@@ -36,7 +44,7 @@ pub struct SettingsArgs {
     /// Generation seed from 0 to 2147483647. Default 42.
     #[facet(args::named)]
     pub seed: Option<u32>,
-    /// Target triangles from 1 to 2147483647. Default 20000.
+    /// Target triangles. TRELLIS.2 defaults to 20000. Kandinsky defaults to 600000 (1000 to 1500000).
     #[facet(args::named)]
     pub triangles: Option<u32>,
     /// Atlas side in pixels. 512, 1024 (default), 2048 or 4096.
@@ -77,12 +85,40 @@ impl SettingsArgs {
             self.surface_preset.is_none() || self.exporter.is_none_or(|e| e == Exporter::Rust),
             "Surface presets need --exporter rust"
         );
+        let profile = self.profile.unwrap_or(s.profile);
+        eyre::ensure!(
+            profile == ModelProfile::Kandinsky3d || self.kandinsky_output.is_none(),
+            "--kandinsky-output requires the kandinsky3d profile"
+        );
+        if profile == ModelProfile::Kandinsky3d {
+            let supported = Self {
+                profile: self.profile,
+                kandinsky_output: self.kandinsky_output,
+                seed: self.seed,
+                triangles: self.triangles,
+                next_seed: self.next_seed,
+                ..Self::default()
+            };
+            eyre::ensure!(
+                *self == supported,
+                "Choose trellis-2 for TRELLIS weight, preset, cascade and exporter options"
+            );
+        }
         let s = self.surface_preset.map_or(s, |p| p.apply(s));
         let mut s = self.preset.map_or(s, |p| p.apply(s));
         if self.next_seed {
             s.advance_seed();
         }
+        if profile == ModelProfile::Kandinsky3d {
+            s.profile = profile;
+            s.seed = self.seed.unwrap_or(s.seed);
+            s.kandinsky.triangles = self.triangles.unwrap_or(s.kandinsky.triangles);
+            s.kandinsky.output = self.kandinsky_output.unwrap_or(s.kandinsky.output);
+            return s.validate();
+        }
         Settings {
+            profile,
+            kandinsky: s.kandinsky,
             variant: self.variant.unwrap_or(s.variant),
             exporter: self.exporter.unwrap_or(s.exporter),
             seed: self.seed.unwrap_or(s.seed),
@@ -97,5 +133,42 @@ impl SettingsArgs {
             resolution: self.resolution.unwrap_or(s.resolution),
         }
         .validate()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::sdk::KandinskySettings;
+    use eyre::Result;
+    #[test]
+    fn kandinsky_finish_is_explicit_and_profile_local() -> Result<()> {
+        let args = SettingsArgs {
+            profile: Some(ModelProfile::Kandinsky3d),
+            kandinsky_output: Some(KandinskyOutput::Textured),
+            triangles: Some(123_456),
+            ..SettingsArgs::default()
+        };
+        let base = Settings::default();
+        let selected = args.update(base)?;
+        assert!(selected.kandinsky.textured());
+        assert_eq!(selected.kandinsky.triangles, 123_456);
+        assert_eq!(base.triangles, selected.triangles);
+        let trellis = SettingsArgs {
+            profile: Some(ModelProfile::Trellis2),
+            ..SettingsArgs::default()
+        }
+        .update(selected)?;
+        assert_eq!(trellis.kandinsky, selected.kandinsky);
+        let bad = SettingsArgs {
+            profile: Some(ModelProfile::Trellis2),
+            ..args
+        };
+        let _ = bad
+            .update(base)
+            .expect_err("Never silently ignore a second model's settings");
+        let legacy: KandinskySettings = facet_json::from_str(r#"{"triangles":600000}"#)?;
+        assert_eq!(legacy, KandinskySettings::default());
+        Ok(())
     }
 }

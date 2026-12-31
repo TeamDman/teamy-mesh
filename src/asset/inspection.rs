@@ -38,6 +38,7 @@ impl Inspection {
     #[must_use]
     pub fn supports_indexing(&self) -> bool {
         self.generator.as_deref() == Some("Teamy Mesh (Rust)")
+            && !self.embedded_maps.is_empty()
             && self.triangles > 0
             && self.triangles.checked_mul(3) == Some(self.vertices)
     }

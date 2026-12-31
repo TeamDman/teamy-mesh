@@ -1,4 +1,3 @@
-#[cfg(test)]
 use super::Backend;
 use super::Capability;
 use super::Task;
@@ -17,13 +16,20 @@ impl From<&WorkerStatus> for Capabilities {
         let can_generate = available && worker.backend.generates() && worker.reason.is_none();
         let reason = || {
             worker.reason.clone().unwrap_or_else(|| {
-                "Choose reference, native-cpu, native-cuda, native-cuda-full, native-cuda-bf16, native-cuda-bf16-vae or native-cuda-session with worker start".to_owned()
+                "Choose reference, native-cpu, native-cuda, native-cuda-full, native-cuda-bf16, native-cuda-bf16-vae, native-cuda-session or native-kandinsky with worker start".to_owned()
             })
         };
         let generation = Capability {
             capability: Task::GenerateMesh,
             ready: can_generate,
-            model: Some(worker.loaded.unwrap_or(Variant::Turbo).model().to_owned()),
+            model: Some(
+                if worker.backend == Backend::NativeKandinsky {
+                    "kandinsky3d"
+                } else {
+                    worker.loaded.unwrap_or(Variant::Turbo).model()
+                }
+                .to_owned(),
+            ),
             reason: (!can_generate).then(reason),
         };
         let inspection = Capability {
@@ -43,6 +49,19 @@ impl From<&WorkerStatus> for Capabilities {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn unloaded_kandinsky_worker_advertises_the_selected_family() {
+        let worker = WorkerStatus {
+            running: true,
+            backend: Backend::NativeKandinsky,
+            ..WorkerStatus::default()
+        };
+        let report = Capabilities::from(&worker);
+        assert!(report.capabilities[0].ready);
+        assert_eq!(report.capabilities[0].model.as_deref(), Some("kandinsky3d"));
+        assert_eq!(report.capabilities[1].model.as_deref(), Some("native-glb"));
+    }
+
     #[test]
     fn a_generation_guard_does_not_disable_cpu_inspection() {
         let status = WorkerStatus {

@@ -14,7 +14,9 @@ pub(super) struct Surface {
     pub(super) faces: Vec<[u32; 3]>,
 }
 impl Surface {
-    pub(super) fn bounds(&self, cancel: &CancellationScope) -> Result<[[f32; 3]; 2]> {
+    /// Atlas projection also accepts a planar triangle patch. Voxel and
+    /// reconstruction paths require a nonzero extent along every axis.
+    pub(super) fn extents(&self, cancel: &CancellationScope) -> Result<[[f32; 3]; 2]> {
         ensure!(
             !self.points.is_empty() && !self.faces.is_empty(),
             "Empty source mesh"
@@ -34,6 +36,11 @@ impl Surface {
                 high[i] = high[i].max(point[i]);
             }
         }
+        Ok([low, high])
+    }
+
+    pub(super) fn bounds(&self, cancel: &CancellationScope) -> Result<[[f32; 3]; 2]> {
+        let [low, high] = self.extents(cancel)?;
         ensure!(
             sub(high, low).into_iter().all(|v| v > 1e-6),
             "Reconstruction needs a surface with volume"

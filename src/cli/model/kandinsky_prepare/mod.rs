@@ -1,0 +1,2 @@
+mod model_kandinsky_prepare_cli;
+pub use model_kandinsky_prepare_cli::ModelKandinskyPrepareArgs;

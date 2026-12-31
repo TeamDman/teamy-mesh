@@ -62,6 +62,9 @@ impl Reporter {
                 return;
             }
             counters.job.phase.clone_from(&step.phase);
+            if let Some(receipt) = step.kandinsky_checkpoint {
+                counters.job.kandinsky_checkpoint = Some(receipt);
+            }
             counters.step = Some(step.clone());
             counters.observed_at = Instant::now();
         } else {
@@ -191,6 +194,7 @@ mod tests {
             attention_layout: None,
             session_pid: None,
             flow_transfer: None,
+            texture_transfer: None,
         };
         reporter.gpu_stage(memory.clone())?;
         assert!(reporter.gpu_stage(memory.clone()).is_err());
@@ -229,6 +233,32 @@ mod tests {
         reporter.stage("cancelled")?;
         assert_eq!(reporter.snapshot(false)?.last_checkpoint, Some(saved));
         Ok(())
+    }
+
+    #[test]
+    fn verified_geometry_steps_survive_later_stages_without_crediting_prior_work() -> Result<()> {
+        use crate::model::kandinsky::Flow;
+        use crate::sdk::KandinskyCheckpoint;
+        CancellationToken::new().with_scope(|scope| -> Result<()> {
+            let reporter = Reporter::new(Progress::queued(9), Path::new("."));
+            let receipt = KandinskyCheckpoint {
+                stage: Flow::Detail.into(),
+                completed: 15,
+                total: 30,
+                restored: true,
+            };
+            let progress = Progress {
+                kandinsky_checkpoint: Some(receipt),
+                ..Progress::default()
+            };
+            reporter.native(&progress, &scope);
+            reporter.stage("Reduction")?;
+            let job = reporter.snapshot(false)?.job;
+            assert_eq!(job.items_done, 0);
+            assert_eq!(job.kandinsky_checkpoint, Some(receipt));
+            assert!(job.eta_seconds.is_none());
+            Ok(())
+        })
     }
 
     #[test]

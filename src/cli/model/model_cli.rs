@@ -16,7 +16,17 @@ impl ModelArgs {
         #[cfg(windows)]
         if matches!(
             &self.command,
-            ModelCommand::Assemble(_)
+            ModelCommand::KandinskyCheck(_)
+                | ModelCommand::KandinskyRender(_)
+                | ModelCommand::KandinskyBake(_)
+                | ModelCommand::KandinskyUnwrap(_)
+                | ModelCommand::KandinskyTexture(_)
+                | ModelCommand::KandinskyEncode(_)
+                | ModelCommand::KandinskySample(_)
+                | ModelCommand::KandinskyDecode(_)
+                | ModelCommand::KandinskyAnchors(_)
+                | ModelCommand::KandinskyFinish(_)
+                | ModelCommand::Assemble(_)
                 | ModelCommand::Bake(_)
                 | ModelCommand::CompareBake(_)
                 | ModelCommand::CompareContour(_)
@@ -33,6 +43,19 @@ impl ModelArgs {
 
     fn dispatch(self, cancel: &CancellationScope) -> eyre::Result<CliOutput> {
         match self.command {
+            ModelCommand::KandinskyTexture(args) => args.invoke(cancel),
+            ModelCommand::KandinskyRender(args) => args.invoke(cancel),
+            ModelCommand::KandinskyBake(args) => args.invoke(cancel),
+            ModelCommand::KandinskyUnwrap(args) => args.invoke(cancel),
+            ModelCommand::KandinskyDecode(args) => args.invoke(cancel),
+            ModelCommand::KandinskyAnchors(args) => args.invoke(cancel),
+            ModelCommand::KandinskyFinish(args) => args.invoke(cancel),
+            ModelCommand::KandinskySample(args) => args.invoke(cancel),
+            ModelCommand::KandinskyEncode(args) => args.invoke(cancel),
+            ModelCommand::KandinskyCapacity(args) => args.invoke(cancel),
+            ModelCommand::Profiles(args) => args.invoke(cancel),
+            ModelCommand::KandinskyPrepare(args) => args.invoke(cancel),
+            ModelCommand::KandinskyCheck(args) => args.invoke(cancel),
             ModelCommand::Admission(args) => args.invoke(cancel),
             ModelCommand::Assemble(args) => args.invoke(cancel),
             ModelCommand::Bake(args) => args.invoke(cancel),

@@ -43,6 +43,30 @@ Append `--window ID` to the following live commands. Each tab has its own resour
 
 Pages are `input`, `cutout`, `viewport`, `volume`, `topology`, `overlaps`, `textures`, `compare`, `timing`, `export-timing`, `jobs` and `setup`. The tab ID lives in `studio.tabs[studio.active].id`. The OS dialogs are file selectors. Passing their paths directly invokes the same operations.
 
+## Select a model
+
+Use **Model** in Studio or select a family on **Setup**. Each tab retains its choice. Open a source tab first. The Studio commands below take `--window ID` when targeting an existing window.
+
+| Action | CLI |
+| --- | --- |
+| List supported profiles | `model profiles` |
+| Select the original family | `studio settings --profile trellis-2` |
+| Select the second family | `studio settings --profile kandinsky3d --kandinsky-output textured --triangles 600000` |
+| Omit the texture stages | `studio settings --profile kandinsky3d --kandinsky-output geometry` |
+| Point Setup at the local Kandinsky3D cache | `studio config --kandinsky-root CACHE` |
+| Check the selected input and preview its conditioning | `studio prepare` |
+| Check device capacity | `studio admission` |
+| Start the native Kandinsky3D worker | `worker start --backend native-kandinsky` |
+| Set the texture memory policy with the worker stopped | `studio config --texture-cache auto` or `studio config --texture-cache stream` |
+| Submit a revision | `studio generate` |
+| Open a job or its worker settings | `studio job --id JOB --action open` or `studio job --id JOB --action setup` |
+| Add materials to an existing Kandinsky3D shape | `studio job --id JOB --action add-textures` or `job texture --id JOB` |
+| Cancel, resume or run from scratch through Studio | `studio job --id JOB --action cancel`, `retry` or `fresh` |
+| Resume a failed or cancelled job | `job retry --id JOB` |
+| Start over without checkpoints, keeping the selected shape on texture revisions | `job retry --fresh --id JOB` |
+
+Stop any active worker before changing model paths or starting the other family. A mismatched worker cannot accept the submission. [Kandinsky3D](kandinsky3d.md) has its own encoder, triangle target, checkpoint format and optional six-view texture path. Legacy tabs select TRELLIS.2.
+
 ## Prepare a solid background
 
 Open **Cutout** in the source panel. Choose or drop a static PNG with a plain background. For an already transparent input use the regular image picker. Select a corner that contains only background. Compare the two panes and tune **Tolerance** and **Feather**. The checkerboard shows transparency. The status bar counts removed and partially softened pixels. Drag a value or click to type it.
@@ -150,7 +174,7 @@ Add `--window ID` to live studio edits. A new comparison starts at 50%. A split 
 
 In JSON, `comparison.silhouette_iou` divides shared foreground pixels by the union. Foreground uses nonzero alpha. `comparison.mean_rgb_error` is the average absolute per-channel difference on shared pixels on a 0–255 scale. Empty denominators return null. Closing the other tab leaves the selection intact. A new load rejects changes to the selected file’s digest. Reselect the updated asset to compare it.
 
-## Generate a revision
+## Generate a TRELLIS.2 revision
 
 The **UV charts** selector is independent of the surface and seed. **Planar** keeps the original layout method. **PEC · conformal** uses [adaptive charts](native.md#adaptive-uv-charts) and multiscale filling. Select the Rust exporter first. The Jobs view reports the number of charts, conformal projections and splits. Hover over the counts for texel coverage.
 
@@ -176,4 +200,4 @@ Use `studio config` with one of `--weights`, `--dino`, `--machine`, `--default-m
 
 `studio settings --preset iterate --variant turbo --seed 42` changes the active tab. Use `--next-seed`, `--triangles`, `--remesh`, `--texture`, `--resolution` or `--exporter` for individual changes. Choose [Tetrahedra, Dual, Closing, Solid or Narrow band](native.md#choose-a-contour) with `--contour` in a Rust revision. Closing, Solid and Narrow band can bridge narrow gaps. For the Rust exporter, `--postprocess trim` or `--postprocess trim-smooth` selects [optional cleanup](native.md#optional-surface-cleanup). Under **Reduce**, choose Quadric, Checked quadric or Midpoint with `--reduction quadric`, `--reduction checked` or `--reduction midpoint`. Midpoint requires a closed surface with at most a million points and faces before simplification. Explicit values override the preset. Use `studio generate` to submit. The new revision holds `resource.job`. Observe with `job progress --id JOB`. Use `job cancel --id JOB` or `job retry --id JOB` for lifecycle changes. Retry returns a new job ID. Open it with `studio job --id JOB`. Jobs shows the last saved or restored step of a native prediction. A cancelled or failed job offers **Retry**. Completed jobs offer **New revision**. Both use `job retry` and preserve the previous job record. If the matching worker is unavailable, **Set up worker** goes to Setup without starting a model. Jobs also reports the highest allocator reservation across completed GPU stages, including finished native stages of an interrupted job. This excludes other applications and driver memory.
 
-[The headless test](../scripts/Test-Windows.ps1) exercises independent owners, navigation, parameter changes, capture, inspection, export and teardown without placing a visible window over other applications.
+[The headless test](../scripts/Test-Windows.ps1) exercises independent owners, navigation, model switching, texture memory settings, conditioning, parameter changes, capture, inspection, export and teardown without placing a visible window over other applications.

@@ -140,6 +140,7 @@ mod tests {
             base: RgbImage::new(1, 1),
             surface: RgbImage::new(1, 1),
             factors: [1., 1.],
+            has_material: true,
             double_sided: false,
             generator: None,
             bytes: 0,

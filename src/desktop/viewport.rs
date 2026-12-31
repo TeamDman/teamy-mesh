@@ -22,6 +22,7 @@ use crate::preview::Samples;
 use crate::preview::Shading;
 use crate::preview::TextureFilter;
 use crate::sdk::JobSnapshot;
+use crate::sdk::ModelProfile;
 use crate::studio::Action;
 use crate::studio::Page;
 use crate::studio::Snapshot;
@@ -225,12 +226,9 @@ fn welcome_mark(ui: &Ui, r: Rect) {
         );
     }
 }
-fn welcome(ui: &mut Ui, r: Rect, images: &Images, state: &Snapshot, commands: &mut Vec<Command>) {
-    let ready = state.generation_ready();
-    let settings_ok = state.settings_issue().is_none();
-    let c = r.center();
-    let offset = if let Some(texture) = &images.input {
-        let picture = Rect::from_min_max(r.min + Vec2::new(14., 12.), r.max - Vec2::new(14., 102.));
+fn welcome_image(ui: &mut Ui, r: Rect, images: &Images) -> f32 {
+    if let Some(texture) = images.conditioning.as_ref().or(images.input.as_ref()) {
+        let picture = Rect::from_min_max(r.min + Vec2::new(14., 12.), r.max - Vec2::new(14., 122.));
         if picture.is_positive() {
             fit(texture, ui, picture);
         }
@@ -240,10 +238,31 @@ fn welcome(ui: &mut Ui, r: Rect, images: &Images, state: &Snapshot, commands: &m
         48.
     } else {
         0.
-    };
-    let (title, help) = if images.input.is_some() {
+    }
+}
+
+fn welcome(ui: &mut Ui, r: Rect, images: &Images, state: &Snapshot, commands: &mut Vec<Command>) {
+    let ready = state.generation_ready();
+    let tab = state.studio.current();
+    let kandinsky = tab.settings.profile == ModelProfile::Kandinsky3d;
+    let preparing = kandinsky && !ready && tab.prepared.is_none();
+    let settings_ok = state.settings_issue().is_none();
+    let c = r.center();
+    let offset = welcome_image(ui, r, images);
+    let (title, help) = if kandinsky && images.input.is_some() && tab.prepared.is_some() {
+        (
+            "Conditioning canvas",
+            "Kandinsky3D · 1,024 × 1,024 on white",
+        )
+    } else if images.input.is_some() {
         let help = if !settings_ok {
             "Check the generation settings."
+        } else if ready && kandinsky {
+            if tab.settings.kandinsky.textured() {
+                "Generate geometry and six-view PBR textures."
+            } else {
+                "Generate untextured geometry with Kandinsky3D."
+            }
         } else if ready {
             "Adjust the settings or generate a mesh."
         } else {
@@ -284,7 +303,13 @@ fn welcome(ui: &mut Ui, r: Rect, images: &Images, state: &Snapshot, commands: &m
     if primary(
         &mut row,
         if images.input.is_some() {
-            if ready { "Generate" } else { "Setup" }
+            if preparing {
+                "Prepare"
+            } else if ready {
+                "Generate"
+            } else {
+                "Setup"
+            }
         } else {
             "Choose PNG"
         },
@@ -294,7 +319,9 @@ fn welcome(ui: &mut Ui, r: Rect, images: &Images, state: &Snapshot, commands: &m
     .clicked()
     {
         commands.push(if images.input.is_some() {
-            Command::Edit(if ready {
+            Command::Edit(if preparing {
+                Action::Prepare
+            } else if ready {
                 Action::Generate
             } else {
                 Action::Navigate(Page::Setup)
@@ -337,6 +364,8 @@ fn readout(ui: &Ui, rect: Rect, frame: &Frame, camera: Camera) {
             } else {
                 "Basic pass".to_owned()
             }
+        } else if info.review.len() == 1 {
+            "1 warning".to_owned()
         } else {
             format!("{} warnings", info.review.len())
         };
@@ -353,11 +382,18 @@ fn readout(ui: &Ui, rect: Rect, frame: &Frame, camera: Camera) {
                 ui,
                 bottom + Vec2::new(105., 0.),
                 Align2::LEFT_CENTER,
-                format!(
-                    "{} vertices   ·   {} px maps",
-                    super::theme::count(info.vertices),
-                    super::theme::count(info.texture_size[0] as usize)
-                ),
+                if info.embedded_maps.is_empty() {
+                    format!(
+                        "{} vertices   ·   Geometry only",
+                        super::theme::count(info.vertices)
+                    )
+                } else {
+                    format!(
+                        "{} vertices   ·   {} px maps",
+                        super::theme::count(info.vertices),
+                        super::theme::count(info.texture_size[0] as usize)
+                    )
+                },
                 12.,
                 MUTED,
             );

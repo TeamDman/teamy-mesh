@@ -19,6 +19,7 @@ pub struct WorkerStartArgs {
     /// The experimental native-cuda-session reuses one CUDA context per BF16 VAE job
     /// and uses packed key and value pages for fine shape and texture.
     /// All three require the optional CUDA kernel and keep dense decoding in float32.
+    /// Select native-kandinsky for `Kandinsky3D` geometry and optional six-view texture with CUDA kernels.
     /// Use inspect for GLB audits without generation.
     #[facet(args::named)]
     pub backend: Option<Backend>,

@@ -48,7 +48,12 @@ impl Snapshot {
 
     #[must_use]
     pub fn generation_ready(&self) -> bool {
-        self.worker.running
+        self.studio
+            .current()
+            .settings
+            .profile
+            .supports(self.worker.backend)
+            && self.worker.running
             && !self.worker.stopping
             && self.worker.backend.generates()
             && self.worker.reason.is_none()

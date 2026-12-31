@@ -9,9 +9,10 @@ use image::RgbImage;
 use std::path::Path;
 use teamy_cancellation::CancellationScope;
 
-/// A self-contained, static, indexed TRELLIS mesh with an opaque PBR material.
+/// A static indexed mesh. Bare geometry uses a display-only clay material.
 #[derive(Debug)]
 pub struct Asset {
+    pub(crate) has_material: bool,
     pub(crate) positions: Vec<[f32; 3]>,
     pub(crate) normals: Vec<[f32; 3]>,
     pub(crate) uv: Vec<[f32; 2]>,
@@ -53,7 +54,14 @@ impl Asset {
     ) -> Result<Inspection> {
         let mut report = self.inspect(cancel)?;
         let geometry = scan(&self.positions, &self.faces, &mut observe, cancel)?;
-        let uv = scan(&self.uv, &self.faces, &mut observe, cancel)?;
+        let uv = if self.has_material {
+            scan(&self.uv, &self.faces, &mut observe, cancel)?
+        } else {
+            super::OverlapCounts {
+                complete: true,
+                ..Default::default()
+            }
+        };
         if geometry.overlapping_pairs > 0 {
             report.review.push("geometry_overlap".into());
         }
@@ -73,6 +81,8 @@ impl Asset {
             .iter()
             .map(|face| face.map(|i| self.positions[i]))
     }
+    /// Renderer inputs. For geometry-only files these are one-pixel
+    /// display swatches. Use `has_material` to identify embedded PNGs.
     #[must_use]
     pub fn maps(&self) -> [&RgbImage; 2] {
         [&self.base, &self.surface]

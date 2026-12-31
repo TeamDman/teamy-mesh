@@ -1,0 +1,226 @@
+[
+  {
+    "group": "encoder",
+    "repository": "facebook/dinov3-vith16plus-pretrain-lvd1689m",
+    "revision": "c807c9eeea853df70aec4069e6f56b28ddc82acc",
+    "name": "LICENSE.md",
+    "size": 7503,
+    "sha256": "25d122eb8f5b880fd23c736fb6ea8018ee45c12237e00b8a86d14c653904999e"
+  },
+  {
+    "group": "encoder",
+    "repository": "facebook/dinov3-vith16plus-pretrain-lvd1689m",
+    "revision": "c807c9eeea853df70aec4069e6f56b28ddc82acc",
+    "name": "config.json",
+    "size": 744,
+    "sha256": "35770e98e425c9383534bcbfa7f3b7a3cb1d943f6d26a37d7d19fea0735eab57"
+  },
+  {
+    "group": "encoder",
+    "repository": "facebook/dinov3-vith16plus-pretrain-lvd1689m",
+    "revision": "c807c9eeea853df70aec4069e6f56b28ddc82acc",
+    "name": "model.safetensors",
+    "size": 3362432800,
+    "sha256": "3e1d4d18b9bfa9f28fad8e9de6a783f1313532d3460efa4cd0b12521d81d1a4d"
+  },
+  {
+    "group": "encoder",
+    "repository": "facebook/dinov3-vith16plus-pretrain-lvd1689m",
+    "revision": "c807c9eeea853df70aec4069e6f56b28ddc82acc",
+    "name": "preprocessor_config.json",
+    "size": 585,
+    "sha256": "960c41d1f3a7778b936365769a2d90550b318a6c0a53a0296957adacfe5e0dd7"
+  },
+  {
+    "group": "geometry",
+    "repository": "ai-forever/Kandinsky3D-geo",
+    "revision": "a01e741b3367179a23bef6a338518fc059aca212",
+    "name": "coarse_scheduler/scheduler_config.json",
+    "size": 482,
+    "sha256": "5420bd572b9a520774c50d79a8bb511f73bf58e691c2a38e4763435625cea197"
+  },
+  {
+    "group": "geometry",
+    "repository": "ai-forever/Kandinsky3D-geo",
+    "revision": "a01e741b3367179a23bef6a338518fc059aca212",
+    "name": "coarse_transformer/config.json",
+    "size": 791,
+    "sha256": "05510e8f0387506b0ecd6cda8ca58f6708b526d2f747123157597ffe8c27d19f"
+  },
+  {
+    "group": "geometry",
+    "repository": "ai-forever/Kandinsky3D-geo",
+    "revision": "a01e741b3367179a23bef6a338518fc059aca212",
+    "name": "coarse_transformer/diffusion_pytorch_model.safetensors",
+    "size": 3979798144,
+    "sha256": "ef97198bea4fe8c4ffd0b57470310c88a29c569ebdc348d9006e83b52119005c"
+  },
+  {
+    "group": "geometry",
+    "repository": "ai-forever/Kandinsky3D-geo",
+    "revision": "a01e741b3367179a23bef6a338518fc059aca212",
+    "name": "coarse_vae/config.json",
+    "size": 945,
+    "sha256": "93bf1a5fb20c37e1bd8e2a886665e3a3135c473b04a0c453cb6d664f9dd70b6d"
+  },
+  {
+    "group": "geometry",
+    "repository": "ai-forever/Kandinsky3D-geo",
+    "revision": "a01e741b3367179a23bef6a338518fc059aca212",
+    "name": "coarse_vae/diffusion_pytorch_model.safetensors",
+    "size": 989432514,
+    "sha256": "b0f8506bccade72fafd9e7ac67f54a42f7d66b72ef25e227c4248303f93636a9"
+  },
+  {
+    "group": "geometry",
+    "repository": "ai-forever/Kandinsky3D-geo",
+    "revision": "a01e741b3367179a23bef6a338518fc059aca212",
+    "name": "image_processor/preprocessor_config.json",
+    "size": 147,
+    "sha256": "7e42159a180f6c828729420085e15949e5481201c3d4f4f7846619a5d43d5e6f"
+  },
+  {
+    "group": "geometry",
+    "repository": "ai-forever/Kandinsky3D-geo",
+    "revision": "a01e741b3367179a23bef6a338518fc059aca212",
+    "name": "model_index.json",
+    "size": 826,
+    "sha256": "6b1c6a742f1c8a7dd50a3c7e7fdcf8b6d652cd7dd04a0283c433bc89a85d5ea1"
+  },
+  {
+    "group": "geometry",
+    "repository": "ai-forever/Kandinsky3D-geo",
+    "revision": "a01e741b3367179a23bef6a338518fc059aca212",
+    "name": "postprocessing_config.json",
+    "size": 217,
+    "sha256": "909c81294f3dd463d9fe1d138ea8668dba8b4a490973cc05ad94bdfcbf1bc5c4"
+  },
+  {
+    "group": "geometry",
+    "repository": "ai-forever/Kandinsky3D-geo",
+    "revision": "a01e741b3367179a23bef6a338518fc059aca212",
+    "name": "scheduler/scheduler_config.json",
+    "size": 482,
+    "sha256": "5420bd572b9a520774c50d79a8bb511f73bf58e691c2a38e4763435625cea197"
+  },
+  {
+    "group": "geometry",
+    "repository": "ai-forever/Kandinsky3D-geo",
+    "revision": "a01e741b3367179a23bef6a338518fc059aca212",
+    "name": "transformer/config.json",
+    "size": 798,
+    "sha256": "701e54da2d6bf2a78757a3bd527e8ede3014b0adad52a169bc0f6b860eff9a36"
+  },
+  {
+    "group": "geometry",
+    "repository": "ai-forever/Kandinsky3D-geo",
+    "revision": "a01e741b3367179a23bef6a338518fc059aca212",
+    "name": "transformer/diffusion_pytorch_model.safetensors",
+    "size": 8709468776,
+    "sha256": "7c47a90c1ed626ce979557eb56c55c2ea0dd83a671c24cc49a70a8c34e71d183"
+  },
+  {
+    "group": "geometry",
+    "repository": "ai-forever/Kandinsky3D-geo",
+    "revision": "a01e741b3367179a23bef6a338518fc059aca212",
+    "name": "vae/config.json",
+    "size": 910,
+    "sha256": "bc60753efac17fd82597fe6201d2b576955751c75e7f9873faa4180118347e17"
+  },
+  {
+    "group": "geometry",
+    "repository": "ai-forever/Kandinsky3D-geo",
+    "revision": "a01e741b3367179a23bef6a338518fc059aca212",
+    "name": "vae/diffusion_pytorch_model.safetensors",
+    "size": 989653706,
+    "sha256": "32bc8fa1e87131d7fb3f941714ff7850f03b31cbdd34adb6ab512f67522d13a4"
+  },
+  {
+    "group": "texture",
+    "repository": "ai-forever/Kandinsky3D-tex",
+    "revision": "2dfe28d9346aa33184d0e73b3971548b7834427e",
+    "name": "LICENSE",
+    "size": 11359,
+    "sha256": "db36221eadc34b2f56646c3af3403c4880d59ff4630afd98989669f8d94dc8ae"
+  },
+  {
+    "group": "texture",
+    "repository": "ai-forever/Kandinsky3D-tex",
+    "revision": "2dfe28d9346aa33184d0e73b3971548b7834427e",
+    "name": "NOTICE",
+    "size": 1194,
+    "sha256": "eefd02cb486d49eb8c8d3772c17d9c5c389049d1470d83383c54b8fd4f8b3734"
+  },
+  {
+    "group": "texture",
+    "repository": "ai-forever/Kandinsky3D-tex",
+    "revision": "2dfe28d9346aa33184d0e73b3971548b7834427e",
+    "name": "model_index.json",
+    "size": 548,
+    "sha256": "f789423181ae0e9f4a3173d8e53f8e3809b1c622ef02c615d411cdfc4c961c1d"
+  },
+  {
+    "group": "texture",
+    "repository": "ai-forever/Kandinsky3D-tex",
+    "revision": "2dfe28d9346aa33184d0e73b3971548b7834427e",
+    "name": "scheduler/scheduler_config.json",
+    "size": 477,
+    "sha256": "aa50e0486a3bbfb3e2f4335e8936af3421a5c0bcd7c1be81bd61a6c3d39e539d"
+  },
+  {
+    "group": "texture",
+    "repository": "ai-forever/Kandinsky3D-tex",
+    "revision": "2dfe28d9346aa33184d0e73b3971548b7834427e",
+    "name": "transformer/config.json",
+    "size": 396,
+    "sha256": "856c39d7d5cf6517cd11c222aa6a1b021515256e3aa0a1c278da104739bc179b"
+  },
+  {
+    "group": "texture",
+    "repository": "ai-forever/Kandinsky3D-tex",
+    "revision": "2dfe28d9346aa33184d0e73b3971548b7834427e",
+    "name": "transformer/diffusion_pytorch_model-00001-of-00003.safetensors",
+    "size": 9785993464,
+    "sha256": "48eda91ab6a04494cb026ac2118dc8bd489613682f5af556fc8571349c5d5aeb"
+  },
+  {
+    "group": "texture",
+    "repository": "ai-forever/Kandinsky3D-tex",
+    "revision": "2dfe28d9346aa33184d0e73b3971548b7834427e",
+    "name": "transformer/diffusion_pytorch_model-00002-of-00003.safetensors",
+    "size": 9969468688,
+    "sha256": "6816f438b81ff5fcf3f23d9128c3007dd7a4be90922392bfcf23f0566697b761"
+  },
+  {
+    "group": "texture",
+    "repository": "ai-forever/Kandinsky3D-tex",
+    "revision": "2dfe28d9346aa33184d0e73b3971548b7834427e",
+    "name": "transformer/diffusion_pytorch_model-00003-of-00003.safetensors",
+    "size": 5725252072,
+    "sha256": "47ea103b7110e02e9cc746d5eb5abfd03b32f62b5240e7c5d2737460522cc257"
+  },
+  {
+    "group": "texture",
+    "repository": "ai-forever/Kandinsky3D-tex",
+    "revision": "2dfe28d9346aa33184d0e73b3971548b7834427e",
+    "name": "transformer/diffusion_pytorch_model.safetensors.index.json",
+    "size": 41116,
+    "sha256": "be1f0e21a1f4f86d7bd6301f4d3438f0707276a1b3894952299eb2d04172148c"
+  },
+  {
+    "group": "texture",
+    "repository": "ai-forever/Kandinsky3D-tex",
+    "revision": "2dfe28d9346aa33184d0e73b3971548b7834427e",
+    "name": "vae/config.json",
+    "size": 825,
+    "sha256": "6a7c8523573454c2a63443ec20effe45bf407a86f6b554ba61e80dab727126f1"
+  },
+  {
+    "group": "texture",
+    "repository": "ai-forever/Kandinsky3D-tex",
+    "revision": "2dfe28d9346aa33184d0e73b3971548b7834427e",
+    "name": "vae/diffusion_pytorch_model.safetensors",
+    "size": 1624435492,
+    "sha256": "6bde7758874040dfde6813bbb354c58a24dd5549491b179a968d3afd93610ad2"
+  }
+]

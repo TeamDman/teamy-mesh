@@ -4,6 +4,7 @@ use crate::asset::Asset;
 use crate::asset::cross;
 use crate::asset::dot;
 use crate::asset::normalize;
+use crate::asset::pack_glb;
 use crate::asset::sub;
 use eyre::Result;
 use image::ExtendedColorType;
@@ -101,7 +102,7 @@ fn write_vectors<const N: usize>(
 }
 
 /// Preserve the target's indexed geometry, normals and UVs, including seams.
-pub(super) fn encode_target(
+pub(crate) fn encode_target(
     mesh: &Asset,
     maps: [&RgbImage; 2],
     cancel: &CancellationScope,
@@ -167,7 +168,7 @@ fn finish(
     let size = data.len();
 
     // Only bounded integer lengths and finite numeric arrays are interpolated.
-    let mut json=format!(r#"{{
+    let json=format!(r#"{{
   "asset":{{"version":"2.0","generator":"Teamy Mesh (Rust)"}},
   "scene":0,
   "scenes":[{{"nodes":[0]}}],
@@ -193,21 +194,5 @@ fn finish(
     {{"bufferView":3,"componentType":5125,"count":{index_count},"type":"SCALAR"}}
   ]
 }}"#).into_bytes();
-    json.resize(json.len().next_multiple_of(4), b' ');
-    let total = 28 + json.len() + size;
-    let mut glb = Vec::new();
-    glb.try_reserve_exact(total)?;
-    glb.extend(b"glTF");
-    glb.extend(2_u32.to_le_bytes());
-    push_len(&mut glb, total)?;
-    push_len(&mut glb, json.len())?;
-    glb.extend(b"JSON");
-    glb.extend(json);
-    push_len(&mut glb, size)?;
-    glb.extend(b"BIN\0");
-    for chunk in data.chunks(256 * 1024) {
-        cancel.bail_if_cancelled()?;
-        glb.extend_from_slice(chunk);
-    }
-    Ok(glb)
+    pack_glb(json, &data, cancel)
 }

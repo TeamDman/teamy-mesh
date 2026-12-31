@@ -12,7 +12,7 @@ impl Task {
     #[must_use]
     pub const fn model(self, settings: &super::Settings) -> &'static str {
         match self {
-            Self::GenerateMesh => settings.variant.model(),
+            Self::GenerateMesh => settings.profile.model(settings.variant),
             Self::InspectMesh => "native-glb",
         }
     }

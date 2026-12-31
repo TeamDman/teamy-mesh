@@ -8,14 +8,17 @@ use super::Studio;
 use crate::asset::Asset;
 use crate::asset::ExportReceipt;
 use crate::asset::SourceImage;
+use crate::model::kandinsky::Inputs;
 use crate::preview::Camera;
 use crate::sdk::Backend;
 use crate::sdk::Client;
 use crate::sdk::GpuAdmission;
 use crate::sdk::JobId;
 use crate::sdk::JobVolume;
+use crate::sdk::ModelProfile;
 use crate::sdk::NativeStage;
 use crate::sdk::Request;
+use crate::sdk::RetryMode;
 use crate::sdk::Settings;
 use crate::sdk::Task;
 use crate::sdk::read_record;
@@ -97,7 +100,11 @@ pub(crate) fn snapshot(
     }
     let tab = studio.current();
     let setup = if tab.page == Page::Setup {
-        Some(Setup::read(client.configuration()?, tab.settings.variant))
+        Some(Setup::read(
+            client.home(),
+            client.configuration()?,
+            tab.settings,
+        ))
     } else {
         None
     };
@@ -156,6 +163,21 @@ pub(crate) fn gpu_message(
     settings: Settings,
     cancel: &CancellationScope,
 ) -> Result<String> {
+    if settings.profile == ModelProfile::Kandinsky3d {
+        use crate::model::kandinsky::Component;
+        let sample = client.kandinsky_native_capacity(Component::Geometry, cancel)?;
+        return Ok(format!(
+            "Kandinsky3D · {} MiB free · {} MiB required including {} MiB safety · {}",
+            sample.board_free_mib,
+            sample.required_free_mib,
+            sample.safety_mib,
+            if sample.room_for_cold_start {
+                "Capacity available"
+            } else {
+                "Wait for capacity"
+            }
+        ));
+    }
     let worker = client.worker_status()?;
     if worker.running && worker.backend.cuda() {
         let native = client.native_admission(NativeStage::Pipeline, cancel)?;
@@ -234,6 +256,31 @@ fn select_pair(client: &Client, studio: &mut Studio, faces: [usize; 2]) -> Resul
     Ok(())
 }
 
+fn prepare_image(studio: &mut Studio, cancel: &CancellationScope) -> Result<String> {
+    let current = studio.current();
+    ensure!(
+        current.settings.profile == ModelProfile::Kandinsky3d,
+        "Select Kandinsky3D for native image preparation"
+    );
+    ensure!(
+        current.page != Page::Cutout,
+        "Save the cutout as an input before preparing it"
+    );
+    let path = current
+        .resource
+        .image
+        .as_deref()
+        .ok_or_else(|| eyre!("Choose a transparent PNG first"))?;
+    let image = SourceImage::open(path, cancel)?;
+    let report = Inputs::prepare(&image, cancel)?.report;
+    let notice = format!(
+        "Input prepared · {} coarse and {} detail tokens",
+        report.coarse.tokens, report.detail.tokens
+    );
+    studio.tab().prepared = Some(report);
+    Ok(notice)
+}
+
 fn select_image(studio: &mut Studio, path: PathBuf, cancel: &CancellationScope) -> Result<()> {
     let resource = Resource::paths(Some(path), None)?;
     validate(&resource, cancel)?;
@@ -241,11 +288,43 @@ fn select_image(studio: &mut Studio, path: PathBuf, cancel: &CancellationScope) 
         studio.open(resource, false);
     } else {
         studio.tab().resource = resource;
+        studio.tab().prepared = None;
         studio.tab().comparison = None;
         studio.tab().pair = None;
         studio.tab().camera = Camera::default();
     }
     studio.tab().navigate(Page::Viewport);
+    Ok(())
+}
+
+fn submit_selection(
+    client: &Client,
+    studio: &mut Studio,
+    cancel: &CancellationScope,
+) -> Result<()> {
+    let current = studio.current();
+    ensure!(
+        current.page != Page::Cutout,
+        "Save the cutout as an input or return to the model before generating"
+    );
+    let image = current
+        .resource
+        .image
+        .as_ref()
+        .ok_or_else(|| eyre!("Choose a transparent PNG first"))?;
+    let settings = current
+        .settings
+        .for_backend(client.worker_status()?.backend);
+    let mut request = Request::generate(image, settings);
+    request.output.clone_from(&current.output);
+    let prepared = current.prepared.clone();
+    let job = if let Some(report) = &prepared {
+        client.submit_verified(request, &report.source_sha256, cancel)?
+    } else {
+        client.submit(request, cancel)?
+    };
+    load_job(client, studio, &job.id)?;
+    studio.tab().prepared = prepared;
     Ok(())
 }
 
@@ -285,7 +364,13 @@ pub(crate) fn apply(
         Action::Controls(mode) => studio.tab().controls = mode,
         Action::Pair(faces) => select_pair(client, studio, faces)?,
         Action::ClearPair => studio.tab().pair = None,
-        Action::Settings(settings) => studio.tab().settings = settings.validate()?,
+        Action::Settings(settings) => {
+            let tab = studio.tab();
+            if tab.settings.profile != settings.profile {
+                tab.prepared = None;
+            }
+            tab.settings = settings.validate()?;
+        }
         Action::Camera(camera) => studio.tab().camera = camera.validate()?,
         Action::Cutout(change) => notice = change.apply(studio, cancel)?,
         Action::Image(path) => select_image(studio, path, cancel)?,
@@ -299,24 +384,18 @@ pub(crate) fn apply(
         }
         Action::ClearFolder => studio.tab().output = None,
         Action::Job(id) => load_job(client, studio, &id)?,
-        Action::Generate => {
-            let current = studio.current();
-            ensure!(
-                current.page != Page::Cutout,
-                "Save the cutout as an input or return to the model before generating"
-            );
-            let image = current
-                .resource
-                .image
-                .as_ref()
-                .ok_or_else(|| eyre!("Choose a transparent PNG first"))?;
-            let settings = current
-                .settings
-                .for_backend(client.worker_status()?.backend);
-            let mut request = Request::generate(image, settings);
-            request.output.clone_from(&current.output);
-            let job = client.submit(request, cancel)?;
+        Action::JobSetup(id) => {
+            load_job(client, studio, &id)?;
+            studio.tab().navigate(Page::Setup);
+        }
+        Action::AddTextures(id) => {
+            let job = client.add_textures(&id, cancel)?;
             load_job(client, studio, &job.id)?;
+            notice = Some("Texture revision queued from saved geometry".into());
+        }
+        Action::Prepare => notice = Some(prepare_image(studio, cancel)?),
+        Action::Generate => {
+            submit_selection(client, studio, cancel)?;
             notice = Some("Generation queued".into());
         }
         Action::Retry(id) => {
@@ -324,16 +403,24 @@ pub(crate) fn apply(
             load_job(client, studio, &job.id)?;
             notice = Some("New revision queued".into());
         }
+        Action::StartOver(id) => {
+            let job = client.retry_with_mode(&id, RetryMode::Fresh, cancel)?;
+            load_job(client, studio, &job.id)?;
+            notice = Some("Queued from the saved source without checkpoints".into());
+        }
         Action::Cancel(id) => {
             let job = client.cancel(&id, cancel)?;
             notice = Some(job.state.name().into());
         }
         Action::Export(target) => notice = Some(export(client, studio, &target, cancel)?),
         Action::Configure(change) => {
-            notice = Some(change.apply(client, studio.current().settings.variant, cancel)?);
+            notice = Some(change.apply(client, studio.current().settings, cancel)?);
         }
         Action::Admission => notice = Some(gpu_message(client, studio.current().settings, cancel)?),
         Action::Start(backend) => {
+            if backend.generates() {
+                studio.current().settings.profile.require_worker(backend)?;
+            }
             notice = Some(change_worker(client, Some(backend), cancel)?.into());
         }
         Action::Stop => notice = Some(change_worker(client, None, cancel)?.into()),

@@ -1,4 +1,5 @@
 use super::Backend;
+use super::GeometrySource;
 use super::GpuStageMemory;
 use super::JobCheckpoint;
 use super::JobError;
@@ -22,6 +23,9 @@ pub struct JobSnapshot {
     pub capability: Task,
     pub model: String,
     pub settings: Settings,
+    /// Present when the job only textures a previously published shape.
+    #[facet(default, skip_serializing_if=Option::is_none)]
+    pub geometry_source: Option<GeometrySource>,
     pub created_utc_ms: i64,
     pub state: JobState,
     pub stage: String,
@@ -61,6 +65,7 @@ impl JobSnapshot {
             capability: spec.task,
             model: spec.task.model(&spec.settings).into(),
             settings: spec.settings,
+            geometry_source: spec.geometry_source.clone(),
             created_utc_ms: spec.created_utc_ms,
             state: JobState::Queued,
             stage: "queued".into(),
@@ -139,6 +144,7 @@ mod tests {
             created_utc_ms: 0,
             generation: String::new(),
             recovery_id: None,
+            geometry_source: None,
         };
         let mut job = JobSnapshot::new(JobId::new(), &spec, 512);
         let mut progress = Progress {

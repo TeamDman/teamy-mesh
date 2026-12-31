@@ -69,6 +69,9 @@ impl Client {
             } else {
                 Command::new(exe)
             };
+            if backend == Backend::NativeKandinsky {
+                command.envs(super::native_command::CUDA_ENVIRONMENT);
+            }
             command
                 .args([
                     "worker",

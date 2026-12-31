@@ -17,6 +17,7 @@ pub mod navigate;
 pub mod new;
 pub mod open;
 pub mod pair;
+pub mod prepare;
 pub mod refresh;
 pub mod select;
 pub mod settings;

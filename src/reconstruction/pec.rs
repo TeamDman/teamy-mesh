@@ -71,6 +71,11 @@ impl Pec {
         Ok(count)
     }
 
+    pub(super) fn cluster(&mut self, cancel: &CancellationScope) -> Result<()> {
+        let owners = super::dense_charts::partition(&self.normals, &self.graph.pairs, cancel)?;
+        self.apply(&owners, cancel)
+    }
+
     pub(super) fn collapse(
         &mut self,
         mut round: impl FnMut(usize),

@@ -7,10 +7,10 @@ use figue as args;
 use std::path::Path;
 use teamy_cancellation::CancellationScope;
 
-/// Inspect a self-contained textured GLB. Review warnings are returned even on success.
+/// Inspect a self-contained static GLB. Review warnings are returned even on success.
 #[derive(Facet, Arbitrary, Debug, PartialEq)]
 pub struct InspectArgs {
-    /// A static indexed GLB containing base color and metallic-roughness PNG maps.
+    /// An indexed triangle GLB with positions only or a pair of embedded PBR maps.
     #[facet(args::named)]
     pub glb: String,
     /// Also check strict triangle-interior intersections and positive-area UV overlaps.

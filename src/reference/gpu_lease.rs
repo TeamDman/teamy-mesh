@@ -2,6 +2,10 @@ use super::gpu_pass::GpuPass;
 use super::process::hidden;
 use super::process::probe;
 use super::sample::Sample;
+use crate::model::kandinsky::Capacity;
+#[cfg(feature = "native-encoder")]
+use crate::model::kandinsky::CapacityError;
+use crate::model::kandinsky::Component;
 #[cfg(feature = "native-encoder")]
 use crate::sdk::Backend;
 use crate::sdk::Client;
@@ -114,6 +118,7 @@ pub(crate) fn assess_gpu(
         GpuLease::check_board(cancel)
     };
     let availability = activity.and_then(|()| {
+        cancel.bail_if_cancelled()?;
         let lease = GpuLease::claim(client)?;
         ensure!(
             !lease.abandoned,
@@ -129,6 +134,34 @@ pub(crate) fn assess_gpu(
         ));
     }
     Ok(report)
+}
+
+impl Client {
+    /// Read the live board and startup limits, leaving ownership unchanged.
+    /// # Errors
+    /// Game activity, a different board or an unavailable reservation blocks the check.
+    pub fn kandinsky_capacity(
+        &self,
+        component: Component,
+        cancel: &CancellationScope,
+    ) -> Result<Capacity> {
+        GpuLease::check_board(cancel)?;
+        let reading = sample(cancel)?;
+        let pending = self.effective_pending_gpu_mib()?;
+        game_check()?;
+        reading.kandinsky(component, pending)
+    }
+
+    /// Read the hard allocator ceiling and additional reserves for the native worker.
+    /// # Errors
+    /// Rejects active games, unsupported devices and invalid reservation records.
+    pub fn kandinsky_native_capacity(
+        &self,
+        component: Component,
+        cancel: &CancellationScope,
+    ) -> Result<Capacity> {
+        Ok(self.kandinsky_capacity(component, cancel)?.native())
+    }
 }
 
 fn sample(cancel: &CancellationScope) -> Result<Sample> {
@@ -192,6 +225,80 @@ impl GpuLease {
         Ok(lease)
     }
 
+    #[cfg(feature = "native-encoder")]
+    pub(crate) fn acquire_kandinsky(
+        client: &Client,
+        component: Component,
+        cancel: &CancellationScope,
+    ) -> Result<(Self, u32)> {
+        cancel.bail_if_cancelled()?;
+        let mut lease = Self::hold_session(client)?;
+        Self::check_board(cancel)?;
+        let mut ceiling = 0;
+        for i in 0..3 {
+            if i > 0 {
+                for _ in 0..10 {
+                    cancel.bail_if_cancelled()?;
+                    thread::sleep(Duration::from_millis(100));
+                }
+            }
+            let reading = sample(cancel)?;
+            let pending = client.effective_pending_gpu_mib()?;
+            let capacity = reading.kandinsky(component, pending)?.native();
+            ensure!(
+                capacity.room_for_cold_start,
+                CapacityError::Device {
+                    phase: component.name().to_owned(),
+                    required_mib: capacity.required_free_mib,
+                    available_mib: capacity.board_free_mib,
+                    utilization: Some(capacity.utilization_percent)
+                }
+            );
+            // A separate process limit also applies to native CUDA passes.
+            // CUDA reports exact device bytes. The board's rounded 24,564
+            // MiB can overstate physical memory by a fraction of a MiB.
+            // Stay strictly below half of the minimum supported 24,500 MiB.
+            ceiling = capacity.allocator_ceiling_mib;
+            reading.record(pending, &mut lease.board)?;
+            game_check()?;
+        }
+        lease.last_check = Instant::now();
+        Ok((lease, ceiling))
+    }
+
+    #[cfg(feature = "native-encoder")]
+    pub(crate) fn check_kandinsky(
+        &mut self,
+        component: Component,
+        stage: Option<&str>,
+        cancel: &CancellationScope,
+        reserved: impl FnOnce() -> Result<u32>,
+    ) -> Result<()> {
+        cancel.bail_if_cancelled()?;
+        game_check()?;
+        if stage.is_none() && self.last_check.elapsed() < Duration::from_secs(4) {
+            return Ok(());
+        }
+        let resident = reserved()?;
+        let reading = sample(cancel)?;
+        let pending = self.client.effective_pending_gpu_mib()?;
+        let capacity = reading.kandinsky(component, pending)?.native();
+        let needed = capacity.required_active_mib(resident);
+        ensure!(
+            capacity.board_free_mib >= needed,
+            CapacityError::Device {
+                phase: stage.unwrap_or("active pass").to_owned(),
+                required_mib: needed,
+                available_mib: capacity.board_free_mib,
+                utilization: None
+            }
+        );
+        reading.record(pending, &mut self.board)?;
+        game_check()?;
+        self.last_check = Instant::now();
+        Ok(())
+    }
+
     pub(crate) fn check_board(cancel: &CancellationScope) -> Result<()> {
         let mut command = Command::new("nvidia-smi");
         command.args([
@@ -213,7 +320,12 @@ impl GpuLease {
         pass: GpuPass,
         cancel: &CancellationScope,
     ) -> Result<Self> {
+        cancel.bail_if_cancelled()?;
         let mut lease = Self::claim(client)?;
+        ensure!(
+            !lease.abandoned,
+            "The preceding GPU owner exited unexpectedly. Recheck admission"
+        );
         if pass != GpuPass::Reference {
             Self::check_board(cancel)?;
         }

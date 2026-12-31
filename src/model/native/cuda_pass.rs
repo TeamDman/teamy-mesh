@@ -4,6 +4,7 @@ use super::SampleRequest;
 use super::Sampling;
 use super::coarse_control;
 use super::cuda_mailbox::CudaMailbox;
+use super::kandinsky_headroom;
 use super::operator_probe::AttentionStudy;
 use super::operator_probe::OperatorProbe;
 use super::page_plan::PagePlan;
@@ -13,9 +14,11 @@ use super::stream_control;
 use crate::model::Precision;
 use crate::model::Stage;
 use crate::model::StructureEvaluation;
+use crate::model::kandinsky::Component;
 use crate::reference::GpuLease;
 use crate::reference::GpuPass;
 use crate::sdk::Backend;
+use crate::sdk::CUDA_ENVIRONMENT;
 use crate::sdk::Client;
 use crate::sdk::GpuStageMemory;
 use crate::sdk::NativeStage;
@@ -24,10 +27,14 @@ use crate::sdk::Settings;
 use crate::sdk::Variant;
 use eyre::Result;
 use eyre::ensure;
+use std::cell::Cell;
 use std::cell::RefCell;
 use std::env;
 use std::path::Path;
 use std::sync::Arc;
+use std::thread;
+use std::time::Duration;
+use std::time::Instant;
 use tch::Device;
 use teamy_cancellation::CancellationScope;
 
@@ -87,18 +94,37 @@ fn validate_request(request: &SampleRequest, diagnostic: bool) -> Result<()> {
     Ok(())
 }
 
-fn check_environment() -> Result<()> {
+pub(crate) fn check_environment() -> Result<()> {
     super::cuda_child::validate_runtime()?;
-    for (key, value) in [
-        ("CUDA_VISIBLE_DEVICES", "0"),
-        ("CUDA_DEVICE_ORDER", "PCI_BUS_ID"),
-        ("NVIDIA_TF32_OVERRIDE", "0"),
-        ("PYTORCH_ALLOC_CONF", "per_process_memory_fraction:0.5"),
-    ] {
+    for (key, value) in CUDA_ENVIRONMENT {
         ensure!(
             env::var(key).as_deref() == Ok(value),
             "Incorrect {key}. Use scripts/Use-MeshTorch.ps1 -Cuda in a private shell"
         );
+    }
+    Ok(())
+}
+
+thread_local! {
+    // The worker runs successive model phases on its owner thread. The
+    // driver's utilization sample can still include the just-finished phase
+    // for up to one second after its final synchronization.
+    static LAST_KANDINSKY_RELEASE: Cell<Option<Instant>> = const { Cell::new(None) };
+}
+
+fn wait_for_previous_pass(cancel: &CancellationScope) -> Result<()> {
+    // Wait outside the shared mutex. Admission still requires three fresh,
+    // consecutive samples satisfying the same cold-start limits.
+    if let Some(end) = LAST_KANDINSKY_RELEASE.get() {
+        let settle = Duration::from_millis(1100);
+        loop {
+            cancel.bail_if_cancelled()?;
+            let remaining = settle.saturating_sub(end.elapsed());
+            if remaining.is_zero() {
+                break;
+            }
+            thread::sleep(remaining.min(Duration::from_millis(50)));
+        }
     }
     Ok(())
 }
@@ -110,6 +136,7 @@ pub(super) struct CudaPass {
     ceiling_mib: u32,
     lease: RefCell<GpuLease>,
     baseline: [u64; 4],
+    kandinsky: Option<Component>,
 }
 
 impl CudaPass {
@@ -160,9 +187,51 @@ impl CudaPass {
             ceiling_mib,
             lease: RefCell::new(lease),
             baseline,
+            kandinsky: None,
+        })
+    }
+    pub(super) fn start_kandinsky(
+        client: &Client,
+        component: Component,
+        cancel: &CancellationScope,
+    ) -> Result<Self> {
+        check_environment()?;
+        wait_for_previous_pass(cancel)?;
+        kandinsky_headroom(0)?;
+        let (lease, ceiling_mib) = GpuLease::acquire_kandinsky(client, component, cancel)?;
+        cancel.bail_if_cancelled()?;
+        drop(tch::Tensor::f_zeros(
+            [1],
+            (tch::Kind::Float, Device::Cuda(0)),
+        )?);
+        let [reserved, _, allocated, _] = accelerator(3)?;
+        ensure!(
+            reserved == 0 && allocated == 0,
+            "Previous Kandinsky3D stage retained CUDA memory"
+        );
+        let _ = accelerator_with_limit(7, ceiling_mib)?;
+        let baseline = accelerator(1)?;
+        ensure!(
+            baseline[0] == 0 && baseline[2] == 0,
+            "Expected a fresh CUDA allocator"
+        );
+        Ok(Self {
+            ceiling_mib,
+            lease: RefCell::new(lease),
+            baseline,
+            kandinsky: Some(component),
         })
     }
     pub(super) fn before(&self, stage: &str, cancel: &CancellationScope) -> Result<()> {
+        if let Some(component) = self.kandinsky {
+            kandinsky_headroom(0)?;
+            return self.lease.try_borrow_mut()?.check_kandinsky(
+                component,
+                Some(stage),
+                cancel,
+                || Ok(u32::try_from(accelerator(2)?[0] >> 20)?),
+            );
+        }
         session_weights::watch()?;
         let reserved = accelerator(2)?[0];
         self.lease.try_borrow_mut()?.before_stage(
@@ -173,6 +242,15 @@ impl CudaPass {
         )
     }
     pub(super) fn monitor(&self, cancel: &CancellationScope) -> Result<()> {
+        if let Some(component) = self.kandinsky {
+            kandinsky_headroom(0)?;
+            return self
+                .lease
+                .try_borrow_mut()?
+                .check_kandinsky(component, None, cancel, || {
+                    Ok(u32::try_from(accelerator(2)?[0] >> 20)?)
+                });
+        }
         session_weights::watch()?;
         self.lease.try_borrow_mut()?.monitor_cuda(cancel, || {
             let reserved = accelerator(2)?[0];
@@ -192,6 +270,14 @@ impl CudaPass {
             gpu.block(cancel)?;
         }
         Ok(())
+    }
+
+    /// Finish pending work and release only unused cache, retaining live weights.
+    #[cfg(mesh_cuda_warp)]
+    pub(super) fn trim(&self, cancel: &CancellationScope) -> Result<()> {
+        self.monitor(cancel)?;
+        let _ = accelerator(3)?;
+        self.monitor(cancel)
     }
 
     pub(super) fn finish(
@@ -222,6 +308,7 @@ impl CudaPass {
             attention_layout: None,
             session_pid: None,
             flow_transfer: None,
+            texture_transfer: None,
         };
         ensure!(
             row.valid() && peak > 0 && active_peak > 0 && peak <= u64::from(self.ceiling_mib) << 20,
@@ -235,6 +322,9 @@ impl Drop for CudaPass {
     fn drop(&mut self) {
         if let Err(e) = accelerator(3) {
             tracing::error!(error=%e, "Failed to empty this process's CUDA cache before exit");
+        }
+        if self.kandinsky.is_some() {
+            LAST_KANDINSKY_RELEASE.set(Some(Instant::now()));
         }
     }
 }

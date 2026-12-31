@@ -1,9 +1,8 @@
 #[cfg(feature = "desktop")]
 mod studio;
+use eyre::Context;
 #[cfg(feature = "desktop")]
 pub use studio::launch_studio;
-
-use eyre::Context;
 use windows::Win32::Globalization::GetACP;
 use windows::Win32::System::Console::CONSOLE_MODE;
 use windows::Win32::System::Console::ENABLE_VIRTUAL_TERMINAL_PROCESSING;

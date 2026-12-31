@@ -1,6 +1,8 @@
 //! Pinned local safetensors inventory and optional native inference.
 mod attention;
 mod comparison;
+pub mod kandinsky;
+pub use comparison::Comparison;
 pub use comparison::DecodeComparison;
 pub use comparison::LatentMatch;
 pub use comparison::SampleError;

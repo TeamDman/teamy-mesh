@@ -1,4 +1,5 @@
 use super::EtaBasis;
+use super::KandinskyCheckpoint;
 use facet::Facet;
 use std::fmt::Write;
 use std::time::Duration;
@@ -18,6 +19,10 @@ pub struct Progress {
     /// Preserved across snapshots, including quiet intervals between stage events.
     #[facet(default)]
     pub eta_basis: EtaBasis,
+    /// Last durable geometry or texture sampler step. Whole-job progress retains it while
+    /// later stages run, without counting work from an earlier attempt.
+    #[facet(default,skip_serializing_if=Option::is_none)]
+    pub kandinsky_checkpoint: Option<KandinskyCheckpoint>,
 }
 impl Progress {
     pub(crate) fn queued(bytes: u64) -> Self {
@@ -47,7 +52,11 @@ impl Progress {
             EtaBasis::Bytes => self
                 .bytes_total
                 .zip(self.bytes_per_second)
-                .filter(|(total, _)| *total > self.bytes_done)
+                // The first weight-load sample can contain only a short
+                // header. Limit extrapolation to 100 times the observed work.
+                .filter(|(total, _)| {
+                    *total > self.bytes_done && self.bytes_done >= total.div_ceil(100)
+                })
                 .map(|(total, r)| (total - self.bytes_done) as f64 / r),
             EtaBasis::Items | EtaBasis::Unavailable => None,
         };
@@ -169,6 +178,25 @@ mod tests {
         assert_eq!(work.bytes_per_second, Some(12.5));
         Ok(())
     }
+    #[test]
+    fn a_weight_header_does_not_predict_the_full_transfer() {
+        let mut work = Progress {
+            bytes_done: 18_680,
+            bytes_total: Some(9_785_993_464),
+            eta_basis: EtaBasis::Bytes,
+            ..Progress::default()
+        };
+        work.measure(Duration::from_millis(122));
+        assert!(work.bytes_per_second.is_some());
+        assert_eq!(work.eta_seconds, None);
+        work.bytes_done = 97_859_934;
+        work.measure(Duration::from_secs(1));
+        assert_eq!(work.eta_seconds, None);
+        work.bytes_done += 1;
+        work.measure(Duration::from_secs(1));
+        assert!(work.eta_seconds.is_some_and(|s| (98.9..=99.0).contains(&s)));
+    }
+
     #[test]
     fn byte_basis_never_guesses_an_unknown_total() {
         let mut work = Progress {

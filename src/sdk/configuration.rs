@@ -1,4 +1,5 @@
 use super::Client;
+use super::TextureCache;
 use super::read_record;
 use super::replace;
 use crate::paths::APP_CACHE_ENV_VAR;
@@ -19,6 +20,10 @@ pub struct Configuration {
     pub machine: Option<String>,
     pub weights: PathBuf,
     pub dino: PathBuf,
+    #[facet(default, skip_serializing_if=Option::is_none)]
+    pub kandinsky_root: Option<PathBuf>,
+    #[facet(default)]
+    pub texture_cache: TextureCache,
 }
 
 impl Configuration {
@@ -42,8 +47,20 @@ impl Configuration {
             weights: root.join("weights"),
             dino: root.join("licensed-dino").join("model.safetensors"),
             machine: None,
+            kandinsky_root: None,
+            texture_cache: TextureCache::default(),
         })
     }
+    /// # Errors
+    /// Resolves an independent model cache. Never reuse a TRELLIS encoder.
+    pub fn kandinsky_path(&self) -> Result<PathBuf> {
+        if let Some(path) = &self.kandinsky_root {
+            ensure!(path.is_absolute(), "Kandinsky cache root must be absolute");
+            return Ok(path.clone());
+        }
+        Ok(CacheHome::resolve()?.0.join("kandinsky3d"))
+    }
+
     pub(crate) fn selected(&self, role: &str) -> PathBuf {
         if role == "dino" {
             self.dino.clone()
@@ -65,10 +82,24 @@ impl Configuration {
             );
         }
         ensure!(
-            self.weights.is_absolute() && self.dino.is_absolute(),
+            self.weights.is_absolute()
+                && self.dino.is_absolute()
+                && self
+                    .kandinsky_root
+                    .as_ref()
+                    .is_none_or(|root| root.is_absolute()),
             "Worker paths must be absolute"
         );
         Ok(())
+    }
+    pub(crate) fn validate_generation(&self, settings: super::Settings) -> Result<()> {
+        use super::ModelProfile;
+        use crate::model::kandinsky::Inventory;
+        if settings.profile == ModelProfile::Trellis2 {
+            return self.validate(settings.variant);
+        }
+        self.check()?;
+        Inventory::required(&Inventory::discover(self)?, settings.kandinsky.textured())
     }
     /// Check local lengths only. A worker verifies full digests before model load.
     ///
@@ -148,5 +179,26 @@ impl Client {
             fs::remove_file(&path)?;
         }
         self.configuration()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn pre_kandinsky_config_keeps_paths_and_memory_policy_round_trips() -> Result<()> {
+        let data = r#"{"weights":"weights","dino":"authorized/model.safetensors","machine":null}"#;
+        let mut config: Configuration = facet_json::from_str(data)?;
+        assert_eq!(config.weights, Path::new("weights"));
+        assert_eq!(config.dino, Path::new("authorized/model.safetensors"));
+        assert_eq!(config.kandinsky_root, None);
+        assert_eq!(config.texture_cache, TextureCache::Auto);
+        config.kandinsky_root = Some(PathBuf::from("second-cache"));
+        config.texture_cache = TextureCache::Stream;
+        let encoded = facet_json::to_string(&config)?;
+        let saved: Configuration = facet_json::from_str(&encoded)?;
+        assert_eq!(config, saved);
+        Ok(())
     }
 }

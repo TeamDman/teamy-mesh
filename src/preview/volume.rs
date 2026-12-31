@@ -65,6 +65,7 @@ impl Volume {
             base: RgbImage::from_pixel(1, 1, Rgb([92, 212, 192])),
             surface: RgbImage::from_pixel(1, 1, Rgb([0, 206, 0])),
             factors: [1., 0.],
+            has_material: false,
             double_sided: false,
             generator: None,
             bytes: 0,

@@ -1,4 +1,6 @@
 use super::GridLimit;
+#[cfg(any(test, feature = "native-encoder"))]
+use crate::model::kandinsky::CapacityError;
 use facet::Facet;
 
 #[derive(Clone, Debug, Facet, PartialEq, Eq)]
@@ -21,6 +23,10 @@ impl JobError {
     }
 
     pub(crate) fn worker(error: &eyre::Report) -> Self {
+        #[cfg(any(test, feature = "native-encoder"))]
+        if let Some(reason) = error.downcast_ref::<CapacityError>() {
+            return Self::new(reason.code(), format!("{error:#}"), true);
+        }
         if let Some(limit) = error.downcast_ref::<GridLimit>() {
             return Self {
                 code: "grid_limit".into(),
@@ -39,6 +45,33 @@ mod tests {
     use super::JobError;
     use crate::model::Stage;
 
+    #[test]
+    fn temporary_capacity_failures_remain_retryable_after_wrapping() {
+        use crate::model::kandinsky::CapacityError;
+        for (error, code) in [
+            (
+                CapacityError::Host {
+                    required_mib: 6144,
+                    available_mib: 6136,
+                },
+                "host_capacity",
+            ),
+            (
+                CapacityError::Device {
+                    phase: "detail".into(),
+                    required_mib: 16974,
+                    available_mib: 12000,
+                    utilization: Some(5),
+                },
+                "gpu_capacity",
+            ),
+        ] {
+            let failure = JobError::worker(&eyre::Report::new(error).wrap_err("inference"));
+            assert!(failure.retryable);
+            assert_eq!(failure.code, code);
+            assert!(failure.message.contains("MiB"));
+        }
+    }
     #[test]
     fn grid_diagnostic_survives_wrapped_worker_errors_and_old_records() -> eyre::Result<()> {
         let limit = GridLimit {

@@ -1,5 +1,7 @@
 # Native generation and the isolated reference
 
+For the independent geometry and six-view texture worker, see [Kandinsky3D](kandinsky3d.md). The resident pipeline and TRELLIS-specific stages below apply to TRELLIS.2.
+
 ## Ownership
 
 The standard program owns the studio and lightweight SDK. The optional `teamy-mesh-native` binary links the Rust `tch` bindings to the locally supplied LibTorch 2.11.0 ABI. The latter uses the same CLI, profile and queue implementation. `worker start --backend native-cpu` launches that sibling with CUDA hidden, single-thread numerical libraries and Windows idle priority. Do not load a second model in the studio or client.
@@ -150,7 +152,7 @@ $info.overlaps.uv
 
 The extended audit checks open triangle interiors. A noncoplanar pair must share a segment of positive length inside both faces. Coplanar and UV pairs need positive overlapping area. Shared edges, vertex contacts and point tangencies are excluded. Degenerate faces are skipped and counted separately. UV stacking can be intentional.
 
-Each search builds a balanced bounds hierarchy. It counts only pairs surviving box rejection as tested. Arithmetic uses float64 with local roundoff bounds on the decoded float32 coordinates. Very shallow or nearly coplanar contacts can be ambiguous. The first twelve reported pairs use zero-based source triangle IDs. A limit of 1,500,000 candidate pairs or 24,000,000 node visits per search bounds adversarial inputs. A partial search raises `overlap_limit_reached` and never establishes an absence of intersections.
+Each search builds a balanced bounds hierarchy. It counts only pairs surviving box rejection as tested. Arithmetic uses float64 with local roundoff bounds on the decoded float32 coordinates. Very shallow or nearly coplanar contacts can be ambiguous. The first twelve reported pairs use zero-based source triangle IDs. Each search allows 1,500,000 candidate pairs and 24,000,000 node visits per 150,000 nondegenerate triangles, rounding up to a whole block with a maximum of ten blocks. The first exhausted budget ends the scan. A partial search raises `overlap_limit_reached` and never establishes an absence of intersections.
 
 ### Index an expanded native GLB
 

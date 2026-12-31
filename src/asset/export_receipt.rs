@@ -53,6 +53,10 @@ impl ExportReceipt {
             ExportPart::Model => bytes,
             ExportPart::Indexed => indexed(asset, &bytes, &inspection, cancel)?,
             ExportPart::BaseColor | ExportPart::MetallicRoughness => {
+                eyre::ensure!(
+                    asset.has_material(),
+                    "This geometry has no embedded material maps"
+                );
                 let img = if part == ExportPart::BaseColor {
                     &asset.base
                 } else {

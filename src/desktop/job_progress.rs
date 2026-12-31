@@ -8,8 +8,10 @@ use super::theme::MUTED;
 use super::theme::TEXT;
 use super::theme::label;
 use super::views::area;
+use crate::sdk::JobCheckpoint;
 use crate::sdk::JobSnapshot;
 use crate::sdk::JobState;
+use crate::sdk::KandinskyCheckpoint;
 use crate::sdk::Progress;
 use crate::studio::Action;
 use eframe::egui::Align2;
@@ -157,7 +159,9 @@ pub(super) fn draw(ui: &mut Ui, rect: Rect, job: &JobSnapshot, commands: &mut Ve
         meter(
             ui,
             band(y + height + if tight { 4. } else { 10. }, height),
-            if bytes.is_some() {
+            if bytes.is_some_and(|p| p.phase.starts_with("Kandinsky3D texture steps ")) {
+                "GPU uploads"
+            } else if bytes.is_some() {
                 "Stage bytes"
             } else {
                 "Input"
@@ -165,6 +169,19 @@ pub(super) fn draw(ui: &mut Ui, rect: Rect, job: &JobSnapshot, commands: &mut Ve
             bytes.unwrap_or(&job.progress),
             true,
         );
+    }
+    if r.height() >= 164. {
+        let checkpoint = step
+            .and_then(|s| s.kandinsky_checkpoint)
+            .map(KandinskyCheckpoint::label)
+            .or_else(|| job.last_checkpoint.map(JobCheckpoint::label));
+        if let Some(receipt) = checkpoint {
+            let line = band(y + height * 2. + 16., 18.);
+            let mut checkpoint_ui = area(ui, "last-checkpoint", line, true);
+            checkpoint_ui
+                .add(egui::Label::new(RichText::new(&receipt).size(12.).color(MUTED)).truncate())
+                .on_hover_text(receipt);
+        }
     }
     footer(ui, band(r.height() - 29., 29.), job, commands);
 }
@@ -174,7 +191,7 @@ fn footer(ui: &mut Ui, row: Rect, job: &JobSnapshot, commands: &mut Vec<Command>
         .stage_progress
         .as_ref()
         .and_then(|p| p.eta_seconds)
-        .and_then(|s| Duration::try_from_secs_f64(s).ok())
+        .and_then(|s| Duration::try_from_secs_f64(s.round()).ok())
         .and_then(|d| u64::try_from(d.as_millis()).ok());
     let estimate = eta.map_or_else(
         || "Stage ETA unavailable".to_owned(),

@@ -4,6 +4,32 @@ use facet::Facet;
 #[facet(rename_all = "kebab-case")]
 #[repr(u8)]
 pub enum ModelCommand {
+    /// Evaluate a guarded BF16 texture stage with the native worker.
+    KandinskyTexture(super::kandinsky_texture::ModelKandinskyTextureArgs),
+    /// Render six texture views and align a cutout using native Rust.
+    KandinskyRender(super::kandinsky_render::ModelKandinskyRenderArgs),
+    /// Project the six-view color and material sheets into a textured GLB.
+    KandinskyBake(super::kandinsky_bake::ModelKandinskyBakeArgs),
+    /// Build a native, seam-indexed 2,048 px atlas for the texture stage.
+    KandinskyUnwrap(super::kandinsky_unwrap::ModelKandinskyUnwrapArgs),
+    /// Convert a coarse surface into 32,768 ordered detail anchors.
+    KandinskyAnchors(super::kandinsky_anchors::ModelKandinskyAnchorsArgs),
+    /// Reduce a decoded detail surface and export indexed geometry.
+    KandinskyFinish(super::kandinsky_finish::ModelKandinskyFinishArgs),
+    /// Decode verified latents through a native `Kandinsky3D` occupancy network.
+    KandinskyDecode(super::kandinsky_decode::ModelKandinskyDecodeArgs),
+    /// Run a native FP16 geometry flow with resumable checkpoints.
+    KandinskySample(super::kandinsky_sample::ModelKandinskySampleArgs),
+    /// Compute both `Kandinsky3D` image conditions with the native ViT-H+ worker.
+    KandinskyEncode(super::kandinsky_encode::ModelKandinskyEncodeArgs),
+    /// Sample game activity, GPU memory and pending reservations for one component.
+    KandinskyCapacity(super::kandinsky_capacity::ModelKandinskyCapacityArgs),
+    /// List model families, stable IDs and supported operations.
+    Profiles(super::profiles::ModelProfilesArgs),
+    /// Prepare the native `Kandinsky3D` geometry inputs and optional canvas preview.
+    KandinskyPrepare(super::kandinsky_prepare::ModelKandinskyPrepareArgs),
+    /// Inspect or fully verify the pinned `Kandinsky3D` encoder, geometry and texture.
+    KandinskyCheck(super::kandinsky_check::ModelKandinskyCheckArgs),
     /// Inspect live GPU admission without loading models or starting a container.
     Admission(super::admission::ModelAdmissionArgs),
     /// Reconstruct a textured GLB from matching native decodes or another GLB.

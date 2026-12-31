@@ -9,3 +9,4 @@ pub mod result;
 pub mod retry;
 pub mod status;
 pub mod submit;
+pub mod texture;

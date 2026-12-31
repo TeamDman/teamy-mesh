@@ -18,6 +18,8 @@ pub(super) enum Engine {
     Reference(Box<Runtime>),
     #[cfg(feature = "native-encoder")]
     Native(Box<NativeRuntime>),
+    #[cfg(all(feature = "native-encoder", mesh_cuda_warp))]
+    Kandinsky(Client),
 }
 
 impl Engine {
@@ -28,6 +30,23 @@ impl Engine {
     ) -> Result<Option<Self>> {
         match backend {
             Backend::Inspect => Ok(None),
+            #[cfg(all(feature = "native-encoder", mesh_cuda_warp))]
+            Backend::NativeKandinsky => {
+                use crate::model::native::check_environment;
+                use crate::sdk::ModelProfile;
+                use crate::sdk::Settings;
+                cancel.bail_if_cancelled()?;
+                check_environment()?;
+                client.configuration()?.validate_generation(Settings {
+                    profile: ModelProfile::Kandinsky3d,
+                    ..Settings::default()
+                })?;
+                Ok(Some(Self::Kandinsky(client.clone())))
+            }
+            #[cfg(not(all(feature = "native-encoder", mesh_cuda_warp)))]
+            Backend::NativeKandinsky => {
+                eyre::bail!("Use teamy-mesh-native with the optional CUDA kernels for Kandinsky3D");
+            }
             Backend::Reference => Ok(Some(Self::Reference(Box::new(Runtime::discover(
                 client, cancel,
             )?)))),
@@ -56,6 +75,8 @@ impl Engine {
     pub(super) fn loaded(&self) -> Option<Variant> {
         match self {
             Self::Reference(runtime) => runtime.loaded(),
+            #[cfg(all(feature = "native-encoder", mesh_cuda_warp))]
+            Self::Kandinsky(_) => None,
             #[cfg(feature = "native-encoder")]
             Self::Native(runtime) => runtime.loaded(),
         }
@@ -63,6 +84,8 @@ impl Engine {
     pub(super) fn unconfirmed(&self) -> Option<&str> {
         match self {
             Self::Reference(runtime) => runtime.unconfirmed(),
+            #[cfg(all(feature = "native-encoder", mesh_cuda_warp))]
+            Self::Kandinsky(_) => None,
             #[cfg(feature = "native-encoder")]
             Self::Native(_) => None,
         }
@@ -75,6 +98,8 @@ impl Engine {
     ) -> Result<()> {
         match self {
             Self::Reference(runtime) => runtime.idle(elapsed, seconds, cancel),
+            #[cfg(all(feature = "native-encoder", mesh_cuda_warp))]
+            Self::Kandinsky(_) => Ok(()),
             #[cfg(feature = "native-encoder")]
             Self::Native(runtime) => {
                 if runtime.loaded().is_some()
@@ -103,6 +128,10 @@ impl Engine {
     ) -> Result<Artifact> {
         match self {
             Self::Reference(runtime) => runtime.generate(spec, &source, reporter, cancel),
+            #[cfg(all(feature = "native-encoder", mesh_cuda_warp))]
+            Self::Kandinsky(client) => {
+                super::kandinsky::generate(client, spec, source, reporter, cancel)
+            }
             #[cfg(feature = "native-encoder")]
             Self::Native(runtime) => runtime.generate(spec, source, reporter, cancel),
         }
@@ -110,6 +139,8 @@ impl Engine {
     pub(super) fn shutdown(&mut self) -> Result<()> {
         match self {
             Self::Reference(runtime) => runtime.shutdown(),
+            #[cfg(all(feature = "native-encoder", mesh_cuda_warp))]
+            Self::Kandinsky(_) => Ok(()),
             #[cfg(feature = "native-encoder")]
             Self::Native(runtime) => {
                 runtime.release();

@@ -285,6 +285,7 @@ fn monitor_job(
         let p = updates.snapshot(false)?;
         if p.job.phase != current.stage
             || p.last_checkpoint != current.last_checkpoint
+            || p.job.kandinsky_checkpoint != current.progress.kandinsky_checkpoint
             || p.volume != current.volume
             || last.elapsed() >= Duration::from_millis(750)
         {
@@ -441,7 +442,13 @@ fn perform(
         "Staged source changed before dispatch"
     );
     ensure!(
-        spec.settings == job.settings && spec.task == job.capability,
+        spec.settings == job.settings
+            && spec.task == job.capability
+            && spec.geometry_source == job.geometry_source
+            && (spec.geometry_source.is_none()
+                || (job.backend == Some(Backend::NativeKandinsky)
+                    && spec.task == Task::GenerateMesh
+                    && spec.settings.kandinsky.textured())),
         "Submission changed before dispatch"
     );
     if spec.task == Task::GenerateMesh {
@@ -500,6 +507,7 @@ fn perform(
         capability: spec.task,
         model: job.model.clone(),
         backend: job.backend,
+        geometry_source: job.geometry_source.clone(),
         media_type: "model/gltf-binary".into(),
         handle: job.id.to_string(),
         path,
@@ -606,6 +614,7 @@ mod tests {
             created_utc_ms: 0,
             generation: state.generation.clone(),
             recovery_id: None,
+            geometry_source: None,
         };
         replace(&dir.join("request.json"), &spec)?;
         client.save(&JobSnapshot::new(good.clone(), &spec, 123))?;

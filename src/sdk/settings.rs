@@ -1,7 +1,9 @@
 use super::Backend;
 use super::Contour;
 use super::Exporter;
+use super::KandinskySettings;
 use super::MaterialSampling;
+use super::ModelProfile;
 use super::Postprocess;
 use super::Reduction;
 use super::UvMode;
@@ -13,6 +15,11 @@ use facet::Facet;
 /// The measured 1024 cascade is fixed. Remesh resolution and texture resolution are independent.
 #[derive(Clone, Copy, Debug, Facet, PartialEq, Eq)]
 pub struct Settings {
+    #[facet(default)]
+    pub profile: ModelProfile,
+    /// Separate settings preserve both models' controls when switching families.
+    #[facet(default)]
+    pub kandinsky: KandinskySettings,
     pub variant: Variant,
     pub exporter: Exporter,
     pub seed: u32,
@@ -34,6 +41,8 @@ pub struct Settings {
 impl Default for Settings {
     fn default() -> Self {
         Self {
+            profile: ModelProfile::default(),
+            kandinsky: KandinskySettings::default(),
             variant: Variant::Turbo,
             exporter: Exporter::Hybrid,
             seed: 42,
@@ -53,6 +62,9 @@ impl Settings {
     /// Select the exporter for a new job after an explicit backend choice.
     #[must_use]
     pub const fn for_backend(mut self, backend: Backend) -> Self {
+        if matches!(self.profile, ModelProfile::Kandinsky3d) {
+            return self;
+        }
         match (backend, self.exporter) {
             (
                 Backend::NativeCpu
@@ -86,6 +98,10 @@ impl Settings {
             backend.generates(),
             "Inspection workers do not generate meshes"
         );
+        self.profile.require_worker(backend)?;
+        if self.profile == ModelProfile::Kandinsky3d {
+            return Ok(self);
+        }
         ensure!(
             self.for_backend(backend).exporter == self.exporter,
             "Choose --exporter rust for native workers, or hybrid, native or voyager for reference"
@@ -108,6 +124,17 @@ impl Settings {
     /// # Errors
     /// Reject settings outside the qualified worker interface.
     pub fn validate(self) -> Result<Self> {
+        if self.profile == ModelProfile::Kandinsky3d {
+            ensure!(
+                i32::try_from(self.seed).is_ok(),
+                "Seed must fit a nonnegative 32-bit signed integer"
+            );
+            ensure!(
+                (1_000..=1_500_000).contains(&self.kandinsky.triangles),
+                "Kandinsky3D accepts 1,000 to 1,500,000 triangles"
+            );
+            return Ok(self);
+        }
         ensure!(
             self.uv_mode == UvMode::Planar || self.exporter == Exporter::Rust,
             "Choose --exporter rust for PEC UV charts"

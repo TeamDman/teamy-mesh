@@ -17,7 +17,7 @@ pub struct Comparison {
     pub cosine_similarity: Option<f64>,
 }
 
-pub(super) fn values(bytes: &[u8]) -> impl Iterator<Item = f64> + '_ {
+pub(in crate::model) fn values(bytes: &[u8]) -> impl Iterator<Item = f64> + '_ {
     bytes
         .as_chunks::<4>()
         .0

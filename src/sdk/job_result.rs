@@ -1,4 +1,5 @@
 use super::Backend;
+use super::GeometrySource;
 use super::GpuStageMemory;
 use super::JobId;
 use super::Task;
@@ -17,6 +18,8 @@ pub struct JobResult {
     pub model: String,
     #[facet(default)]
     pub backend: Option<Backend>,
+    #[facet(default, skip_serializing_if=Option::is_none)]
+    pub geometry_source: Option<GeometrySource>,
     pub media_type: String,
     pub handle: String,
     pub path: PathBuf,

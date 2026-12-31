@@ -70,7 +70,7 @@ fn exercise(test: impl FnOnce(&Client, &CancellationScope, &Path)) {
 
 #[test]
 fn provider_can_submit_the_advertised_inspection_model() {
-    exercise(|client, _cancel, root| {
+    exercise(|client, cancel, root| {
         let source = root.join("tetrahedron 測.glb");
         fs::write(&source, tetrahedron::mesh(1)).unwrap();
         let capability = client
@@ -107,6 +107,58 @@ fn provider_can_submit_the_advertised_inspection_model() {
         assert_eq!(job.model, model);
         assert_eq!(done(client, &job.id).state, JobState::Succeeded);
         assert_eq!(client.result(&job.id).unwrap().model, model);
+        let rejected = Command::new(EXE)
+            .env("TEAMY_MESH_HOME", client.home())
+            .args(["job", "texture", "--id", &job.id.to_string()])
+            .output()
+            .unwrap();
+        assert!(!rejected.status.success());
+        assert!(String::from_utf8_lossy(&rejected.stderr).contains("geometry-only"));
+        assert_eq!(client.list(cancel).unwrap().len(), 1);
+    });
+}
+
+#[test]
+fn verified_submission_checks_the_exact_staged_bytes_before_queuing() {
+    use sha2::Digest;
+    use sha2::Sha256;
+    exercise(|client, cancel, root| {
+        let source = root.join("selected.glb");
+        let input = tetrahedron::mesh(1);
+        let digest = format!("{:X}", Sha256::digest(&input));
+        fs::write(&source, &input).unwrap();
+        let submit = |expected: &str| {
+            Command::new(EXE)
+                .env("TEAMY_MESH_HOME", client.home())
+                .args([
+                    "--output-format",
+                    "json",
+                    "job",
+                    "submit",
+                    "--expect-sha256",
+                    expected,
+                    "--glb",
+                ])
+                .arg(&source)
+                .output()
+                .unwrap()
+        };
+        assert!(!submit(&"0".repeat(64)).status.success());
+        fs::write(&source, b"glTF changed").unwrap();
+        let mismatch = client
+            .submit_verified(Request::inspect(&source), &digest, cancel)
+            .expect_err("must reject an edit between selection and submission");
+        assert!(mismatch.to_string().contains("SHA-256 mismatch"));
+        assert_eq!(client.list(cancel).unwrap().len(), 0);
+        fs::write(&source, input).unwrap();
+        let accepted = submit(&digest);
+        assert!(accepted.status.success(), "{accepted:?}");
+        let job: JobSnapshot = facet_json::from_slice(&accepted.stdout).unwrap();
+        assert_eq!(done(client, &job.id).state, JobState::Succeeded);
+        assert_eq!(
+            client.result(&job.id).unwrap().sha256.to_uppercase(),
+            digest
+        );
     });
 }
 

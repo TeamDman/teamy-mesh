@@ -1,0 +1,9 @@
+# SPDX-License-Identifier: MPL-2.0
+# Network is restricted to fetching the pinned binary distributions. No upstream source here.
+FROM docker.io/pytorch/pytorch@sha256:eee11b3b3872a8c838e35ef48f08b2d5def2080902c7f666831310ca1a0ef2be
+ENV HOME=/tmp PYTHONNOUSERSITE=1 PYTHONDONTWRITEBYTECODE=1 NVIDIA_VISIBLE_DEVICES=void
+COPY requirements.lock /opt/requirements.lock
+USER 10001:10001
+RUN python -I -m pip --isolated --disable-pip-version-check download \
+    --no-cache-dir --only-binary=:all: --no-deps --require-hashes \
+    --index-url https://pypi.org/simple -d /tmp/wheels -r /opt/requirements.lock

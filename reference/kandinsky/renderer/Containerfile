@@ -1,0 +1,15 @@
+# SPDX-License-Identifier: MPL-2.0
+# Build offline. Extract without running any maintainer script.
+FROM localhost/teamy-mesh-kandinsky-renderer-archives:1 AS archives
+FROM localhost/teamy-mesh-kandinsky-runtime:1 AS unpack
+USER 10001:10001
+RUN --mount=type=bind,from=archives,source=/tmp/archives,target=/archives,ro \
+    set -eu; for package in /archives/*.deb; do dpkg-deb -x "$package" /tmp/sysroot; done; \
+    python -I -c 'import tarfile; tarfile.open("/archives/blender.tar.xz", "r:xz").extractall("/tmp/runtime",filter="data")'
+
+FROM localhost/teamy-mesh-kandinsky-compiler:1
+COPY --from=unpack /tmp/sysroot/usr/lib/x86_64-linux-gnu/ /opt/renderer-libs/
+COPY --from=unpack /tmp/runtime/blender-4.1.1-linux-x64/ /opt/blender/
+ENV BLENDER_PATH=/opt/blender/blender
+USER 10001:10001
+RUN LD_LIBRARY_PATH=/opt/renderer-libs /opt/blender/blender --background --factory-startup --disable-autoexec --version

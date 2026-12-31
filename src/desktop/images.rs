@@ -9,6 +9,7 @@ use std::sync::Arc;
 #[derive(Default)]
 pub(super) struct Images {
     pub input: Option<TextureHandle>,
+    pub conditioning: Option<TextureHandle>,
     pub model: Option<TextureHandle>,
     pub peer: Option<TextureHandle>,
     pub maps: [Option<TextureHandle>; 2],
@@ -37,6 +38,12 @@ impl Images {
             &mut self.input,
             old.and_then(|o| o.input.as_ref()),
             current.input.as_ref(),
+        );
+        apply(
+            "conditioning",
+            &mut self.conditioning,
+            old.and_then(|o| o.conditioning.as_ref()),
+            current.conditioning.as_ref(),
         );
         apply(
             "viewport",

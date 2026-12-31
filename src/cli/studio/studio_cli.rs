@@ -31,6 +31,7 @@ impl StudioArgs {
             StudioCommand::Image(args) => args.invoke(cancel),
             StudioCommand::Folder(args) => args.invoke(cancel),
             StudioCommand::Job(args) => args.invoke(cancel),
+            StudioCommand::Prepare(args) => args.invoke(cancel),
             StudioCommand::Generate(args) => args.invoke(cancel),
             StudioCommand::Export(args) => args.invoke(cancel),
             StudioCommand::Refresh(args) => args.invoke(cancel),

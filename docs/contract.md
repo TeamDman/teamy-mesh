@@ -47,7 +47,7 @@ An example with an inspection worker running follows.
   "version": 1,
   "provider": "teamy-mesh",
   "capabilities": [
-    {"capability":"generate-mesh","ready":false,"model":"trellis-2-turbo","reason":"Choose reference, native-cpu, native-cuda, native-cuda-full, native-cuda-bf16, native-cuda-bf16-vae or native-cuda-session with worker start"},
+    {"capability":"generate-mesh","ready":false,"model":"trellis-2-turbo","reason":"Choose reference, native-cpu, native-cuda, native-cuda-full, native-cuda-bf16, native-cuda-bf16-vae, native-cuda-session or native-kandinsky with worker start"},
     {"capability":"inspect-mesh","ready":true,"model":"native-glb","reason":null}
   ]
 }
@@ -56,6 +56,16 @@ An example with an inspection worker running follows.
 Readiness means the selected worker accepts the operation subject to admission. Memory, game, lock and weight checks can still fail before inference. A capacity of four includes the active job. A busy queue rejects new submissions. Keep the caller on the same profile for the whole job. An aggregator should leave worker selection and lifecycle to the user.
 
 When stopping an active owner, `Client::stop` and `worker stop` require a matching final record and released lock. If the owner vanishes without that record, check the worker log before another submission. A status query on a normally inactive profile can report `reason` as `Worker stopped` with no active generation.
+
+## Select the image-to-3D model
+
+Use `model profiles` to discover model families. The default is `trellis-2`. [Kandinsky3D](kandinsky3d.md#job-contract) requires the `native-kandinsky` worker, `job submit --model kandinsky3d` and a choice of `--kandinsky-output geometry` or `textured`. Use `model kandinsky-prepare` and pass its `source_sha256` to `job submit --expect-sha256` to bind the job to the reviewed image. A worker mismatch rejects the job.
+
+For a finished geometry-only revision, check `JobSnapshot::can_add_textures` and call `Client::add_textures(&id, &scope)`, or use `job texture --id JOB`. The returned job has its own ID. The optional `geometry_source` on the snapshot and result contains `id` and `sha256` of the retained internal GLB. Texture retries reuse the validated shape. A fresh retry retains the shape and starts an independent texture checkpoint chain. Re-submit the image to generate a new shape. A concurrent resume of the same recovery chain is rejected until its current job finishes. Check `result.reused_surface` and `result.stage_seconds["retained-geometry"]` on the new job. The original receipt stays unchanged.
+
+A stage using bytes to estimate time remaining waits for at least 1% of a known total. The observed rate can be available sooner. This keeps a small weight header from producing a multi-hour estimate. Item estimates need at least two completed items. Unknown totals have no ETA.
+
+Kandinsky3D texture sampling reports cumulative host-to-device bytes independently of completed updates in `stage_progress`. Its optional `gpu_stages[].texture_transfer` reports `policy` (`auto` or `stream`), FP32 block bytes read after verification (`file_read_bytes`), BF16 bytes sent (`uploaded_bytes`), maximum retained block bytes in host RAM (`peak_host_bytes`), `block_hits` and whether pressure released the cache early (`released`). Cumulative bytes can exceed the installed memory. Use `peak_reserved_bytes` for peak CUDA reservation.
 
 ## Submit and observe
 

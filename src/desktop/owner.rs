@@ -6,6 +6,8 @@ use crate::asset::Asset;
 use crate::asset::SourceImage;
 use crate::asset::encode_png;
 use crate::file_io;
+use crate::model::kandinsky::Canvas;
+use crate::model::kandinsky::InputReport;
 use crate::preview;
 use crate::preview::Samples;
 use crate::sdk::Client;
@@ -31,6 +33,7 @@ use eyre::WrapErr;
 use eyre::ensure;
 use eyre::eyre;
 use image::DynamicImage;
+use image::RgbImage;
 use image::RgbaImage;
 use std::env;
 use std::fs::File;
@@ -76,6 +79,20 @@ fn thumbnail(img: &DynamicImage, max: u32) -> Arc<ColorImage> {
     texture(&img.thumbnail(max, max).into_rgba8())
 }
 
+fn preview_canvas(
+    image: &SourceImage,
+    report: &InputReport,
+    cancel: &CancellationScope,
+) -> Result<Arc<ColorImage>> {
+    ensure!(
+        report.source_sha256 == image.sha256(),
+        "The input changed. Prepare the image again."
+    );
+    let canvas = Canvas::prepare(image, cancel)?;
+    let pixels = RgbImage::from_raw(1024, 1024, canvas.preview_rgb().into_flattened())
+        .ok_or_else(|| eyre!("Invalid conditioning canvas"))?;
+    Ok(thumbnail(&DynamicImage::ImageRgb8(pixels), 1024))
+}
 impl Owner {
     pub(super) fn new(options: Launch, cancel: &CancellationScope) -> Result<Self> {
         let client = Client::local()?;
@@ -128,6 +145,7 @@ impl Owner {
             worker_busy: false,
             window,
             input: None,
+            conditioning: None,
             model: None,
             peer: None,
             maps: [None, None],
@@ -160,24 +178,31 @@ impl Owner {
         Ok(())
     }
 
+    fn reset_files(&mut self) {
+        self.frame.model = None;
+        self.frame.peer = None;
+        self.frame.window.comparison = None;
+        self.peer = None;
+        self.frame.maps = [None, None];
+        self.frame.window.inspection = None;
+        self.frame.window.pair = None;
+        self.frame.window.volume = None;
+        self.asset = None;
+        self.frame.input = None;
+        self.frame.conditioning = None;
+    }
+
     fn load(
         &mut self,
         replace_files: bool,
         mode: RenderMode,
         cancel: &CancellationScope,
     ) -> Result<()> {
+        if replace_files {
+            self.reset_files();
+        }
         let tab = self.frame.window.state.studio.current();
         if replace_files {
-            self.frame.model = None;
-            self.frame.peer = None;
-            self.frame.window.comparison = None;
-            self.peer = None;
-            self.frame.maps = [None, None];
-            self.frame.window.inspection = None;
-            self.frame.window.pair = None;
-            self.frame.window.volume = None;
-            self.asset = None;
-            self.frame.input = None;
             if tab.page == Page::Cutout {
                 if let Some(draft) = &tab.cutout {
                     let cutout = draft.render(cancel)?;
@@ -190,6 +215,13 @@ impl Owner {
             }
             if let Some(path) = &tab.resource.image {
                 let image = SourceImage::open(path, cancel)?;
+                // The sidebar always shows the selected source with alpha.
+                // Only the central viewport uses the prepared white canvas.
+                self.frame.conditioning = tab
+                    .prepared
+                    .as_ref()
+                    .map(|report| preview_canvas(&image, report, cancel))
+                    .transpose()?;
                 self.frame.input = Some(thumbnail(&DynamicImage::ImageRgba8(image.rgba), 512));
             }
             if tab.page == Page::Volume {
@@ -218,9 +250,13 @@ impl Owner {
                 } else {
                     asset.inspect(cancel)?
                 });
-                self.frame.maps = asset
-                    .maps()
-                    .map(|img| Some(thumbnail(&DynamicImage::ImageRgb8(img.clone()), 768)));
+                self.frame.maps = if asset.has_material() {
+                    asset
+                        .maps()
+                        .map(|img| Some(thumbnail(&DynamicImage::ImageRgb8(img.clone()), 768)))
+                } else {
+                    [None, None]
+                };
                 self.asset = Some(asset);
                 if let Some(peer) = tab.displayed_comparison() {
                     self.peer = Some(peer.open(&self.client, cancel)?);
@@ -328,6 +364,7 @@ impl Owner {
         let replace_files = force
             || other_changed
             || old.resource != current.resource
+            || old.prepared != current.prepared
             || (old.page == Page::Cutout) != (current.page == Page::Cutout)
             || old.cutout != current.cutout
             || (old.page == Page::Overlaps) != (current.page == Page::Overlaps)
@@ -369,12 +406,17 @@ impl Owner {
 
     fn refresh(&mut self, cancel: &CancellationScope) -> Result<bool> {
         let state = &self.frame.window.state;
-        let next = studio::snapshot(
-            &self.client,
-            state.studio.clone(),
-            state.notice.clone(),
-            cancel,
-        )?;
+        let current = state.studio.current();
+        let live = current.page == Page::Viewport
+            && current.resource.job.as_ref().is_some_and(|id| {
+                state
+                    .jobs
+                    .iter()
+                    .any(|j| j.id == *id && !j.state.terminal())
+            });
+        // Let live progress supersede a submission notice on the next update.
+        let notice = if live { None } else { state.notice.clone() };
+        let next = studio::snapshot(&self.client, state.studio.clone(), notice, cancel)?;
         if state.worker == next.worker
             && state.jobs == next.jobs
             && state.setup == next.setup
@@ -509,6 +551,16 @@ impl Owner {
             Command::Edit(action @ (Action::Start(_) | Action::Stop)) => {
                 ensure!(pending.is_none(), "A worker change is in progress");
                 let start = if let Action::Start(backend) = action {
+                    if backend.generates() {
+                        self.frame
+                            .window
+                            .state
+                            .studio
+                            .current()
+                            .settings
+                            .profile
+                            .require_worker(backend)?;
+                    }
                     Some(backend)
                 } else {
                     None
@@ -681,6 +733,7 @@ mod tests {
             window,
             worker_busy: false,
             input: Some(texture(&RgbaImage::new(2, 2))),
+            conditioning: None,
             model: None,
             peer: None,
             maps: [None, None],
@@ -765,6 +818,7 @@ mod tests {
                 created_utc_ms: 0,
                 generation: JobId::new().to_string(),
                 recovery_id: None,
+                geometry_source: None,
             };
             let mut job = JobSnapshot::new(id.clone(), &spec, 0);
             job.transition(JobState::Cancelled, "Synthetic snapshot fixture", None);
@@ -875,6 +929,50 @@ mod tests {
             request(Operation::Close)?;
             logic(ViewportCommand::Close);
             drop(app);
+            root.close()?;
+            Ok(())
+        })
+    }
+
+    #[test]
+    fn preparing_keeps_the_original_alpha_thumbnail_and_clears_on_profile_change() -> Result<()> {
+        use crate::sdk::ModelProfile;
+        CancellationToken::new().with_scope(|scope| -> Result<()> {
+            let (mut owner, root) = fixture(&scope)?;
+            let source = root.path().join("wide.png");
+            let png = RgbaImage::from_fn(32, 16, |x, y| {
+                let alpha = if (7..25).contains(&x) && (2..14).contains(&y) {
+                    255
+                } else {
+                    0
+                };
+                image::Rgba([38, 117, 190, alpha])
+            });
+            fs::write(&source, encode_png(&png)?)?;
+            owner.edit(Action::Image(source), &scope)?;
+            let mut settings = owner.frame.window.state.studio.current().settings;
+            settings.profile = ModelProfile::Kandinsky3d;
+            owner.edit(Action::Settings(settings), &scope)?;
+            owner.edit(Action::Prepare, &scope)?;
+            let source = owner
+                .frame
+                .input
+                .as_ref()
+                .ok_or_else(|| eyre!("missing source"))?;
+            let canvas = owner
+                .frame
+                .conditioning
+                .as_ref()
+                .ok_or_else(|| eyre!("missing canvas"))?;
+            assert_eq!(source.size[0], source.size[1] * 2);
+            assert_eq!(source.pixels[0].a(), 0);
+            assert_eq!(canvas.size, [1024, 1024]);
+            assert_eq!(canvas.pixels[0], Color32::WHITE);
+            settings.profile = ModelProfile::Trellis2;
+            owner.edit(Action::Settings(settings), &scope)?;
+            assert!(owner.frame.conditioning.is_none());
+            assert!(owner.frame.window.state.studio.current().prepared.is_none());
+            drop(owner);
             root.close()?;
             Ok(())
         })

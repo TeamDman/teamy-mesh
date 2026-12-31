@@ -1,6 +1,8 @@
 //! Cell-aware diagnosis of the isolated decoder oracle and native outputs.
 //! A missing child must never offset the remaining rows in a comparison.
 mod cells;
+pub(super) mod comparison;
+pub use comparison::Comparison;
 mod decode_comparison;
 mod faces;
 mod latent_match;

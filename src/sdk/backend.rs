@@ -19,6 +19,8 @@ pub enum Backend {
     NativeCudaBf16Vae,
     /// BF16 VAE with one guarded CUDA context per job and paired key/value pages.
     NativeCudaSession,
+    /// Native two-stage geometry using the Kandinsky model.
+    NativeKandinsky,
 }
 impl Backend {
     #[must_use]
@@ -50,7 +52,7 @@ impl Backend {
     /// Includes the seven-pass and nine-pass native modes.
     #[must_use]
     pub const fn cuda(self) -> bool {
-        matches!(self, Self::NativeCuda) || self.full_cuda()
+        matches!(self, Self::NativeCuda | Self::NativeKandinsky) || self.full_cuda()
     }
 
     #[must_use]
@@ -63,6 +65,7 @@ impl Backend {
             Self::NativeCudaBf16 => "native-cuda-bf16",
             Self::NativeCudaBf16Vae => "native-cuda-bf16-vae",
             Self::NativeCudaSession => "native-cuda-session",
+            Self::NativeKandinsky => "native-kandinsky",
             Self::Inspect => "inspect",
         }
     }
